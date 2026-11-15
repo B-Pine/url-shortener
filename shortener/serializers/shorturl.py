@@ -1,8 +1,7 @@
 from rest_framework import serializers
 
 from shortener.models import ShortURL, Tag
-
-from ..services import create_short_url
+from shortener.services.short_urls import create_short_url
 
 
 class ShortURLSerializer(serializers.ModelSerializer):

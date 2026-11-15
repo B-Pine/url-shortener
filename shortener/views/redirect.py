@@ -3,7 +3,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 
 from shortener.models import ShortURL
-from shortener.services import record_click
+from shortener.services.clicks import record_click
 
 
 @api_view(["GET"])
