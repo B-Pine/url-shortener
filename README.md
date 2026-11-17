@@ -2,22 +2,6 @@
 
 A URL shortener (like Bitly or TinyURL) built with Django and Django REST Framework, running in Docker with PostgreSQL. The project is built progressively over five modules; this README reflects the current state: **Module 6**, which extends the Module 5 foundation with users and ownership, click analytics, tags, custom managers, and query optimization.
 
-## Table of Contents
-
-- [Tech Stack](#tech-stack)
-- [Architecture](#architecture)
-- [Data Model](#data-model)
-- [Data Layer and Query Optimization](#data-layer-and-query-optimization)
-- [Project Structure](#project-structure)
-- [Setup](#setup)
-- [Configuration](#configuration)
-- [Development vs Production](#development-vs-production)
-- [Authentication](#authentication)
-- [API Endpoints](#api-endpoints)
-- [Error Format](#error-format)
-- [Development Tooling](#development-tooling)
-- [Roadmap](#roadmap)
-
 ## Tech Stack
 
 | Technology | Role |
@@ -55,18 +39,8 @@ sequenceDiagram
     end
 ```
 
-### Key design decisions
 
-**Configuration**
-
-- **Configuration from the environment.** Secrets and per-environment values (`SECRET_KEY`, `DEBUG`, `DATABASE_URL`) come from `.env`; nothing sensitive is in the code or the image. Required values have no defaults, so a misconfigured deployment fails at startup instead of running with fake values.
-- **Custom user model from the first migration.** `AUTH_USER_MODEL = "accounts.User"` was set before any migration ran, so extending the user in Module 6 only meant adding fields.
-
-**Short codes and redirects**
-
-- **Secure short codes.** 7-character base62 codes generated with Python's `secrets` module, so links can't be guessed (about 3.5 trillion combinations).
-- **Collision handling that is race-proof.** The service tries to insert the code and lets the database's UNIQUE constraint report a collision (`IntegrityError`), retrying up to 5 times inside a savepoint. Checking with `exists()` first would leave a race between the check and the insert. If every attempt collides, the API returns a clear `503` instead of failing silently.
-- **302 redirects.** Temporary redirects make every click reach the server, which click analytics need (a 301 would be cached by browsers).
+## Architecture Decisions
 
 **Data layer**
 
@@ -150,64 +124,6 @@ erDiagram
 | `ShortURL.created_at` | `auto_now_add=True, db_index=True` | Default sort key for lists, so it is indexed |
 | `Click.url` | `ForeignKey(..., on_delete=CASCADE, related_name="clicks")` | Clicks are meaningless without their URL; `url.clicks` gives the reverse access |
 | `Click.ip_address` | `GenericIPAddressField(null=True)` | Stored as Postgres `inet`; an empty IP must be `NULL` |
-
-### Migrations
-
-All schema changes are managed with Django migrations, committed to the repository, and applied with `migrate`. The data migration `seed_default_tags` creates the default tags (Marketing, Social, Personal, Work). It uses `apps.get_model()` to work against the historical model, `get_or_create()` so it is safe if a tag already exists, and a reverse function so it can be rolled back.
-
-## Data Layer and Query Optimization
-
-### Custom manager
-
-```python
-ShortURL.objects.active_urls()  # enabled and not expired
-ShortURL.objects.expired_urls()  # expires_at in the past
-ShortURL.objects.popular_urls()  # ordered by click_count, then created_at
-ShortURL.objects.active_urls().popular_urls()[:10]  # methods chain
-request.user.urls.active_urls()  # and work through relationships
-```
-
-`active_urls()` uses `Q` objects because "active" needs an OR: enabled **and** (no expiry **or** expiry in the future). `timezone.now()` is evaluated inside each method, never at import time, so "now" is always current.
-
-### N+1 prevention
-
-| Where | Technique | Result |
-|---|---|---|
-| Admin URL list (shows owner and tags) | `select_related("owner")` + `prefetch_related("tags")` via `with_relations()` | Constant number of queries regardless of rows |
-| Admin click list (shows URL) | `list_select_related = ("url",)` | One JOIN instead of one query per row |
-| API URL list (shows tags) | `prefetch_related("tags")` | 3 queries per page: count, page of URLs, tags |
-
-The API list does not `select_related("owner")`: the owner is always the requesting user and is not part of the response, so joining it would load unused data. Query counts were verified with `CaptureQueriesContext` by adding rows and checking that the count stays the same.
-
-### Atomic click counting
-
-```python
-with transaction.atomic():
-    ShortURL.objects.filter(pk=url.pk).update(click_count=F("click_count") + 1)
-    Click.objects.create(url=url, ...)
-```
-
-`F()` makes Postgres perform the increment on the row itself, so simultaneous clicks are never lost (a Python read-modify-write would let two requests both write the same value). The transaction keeps `click_count` and the `Click` table in agreement.
-
-### Aggregations
-
-Analytics are computed in SQL, not in Python:
-
-```python
-url.clicks.aggregate(
-    total=Count("id"),
-    last_7_days=Count("id", filter=Q(clicked_at__gte=week_ago)),  # conditional aggregation
-)
-url.clicks.values("country").annotate(clicks=Count("id")).order_by("-clicks")  # GROUP BY country
-```
-
-### Indexes
-
-| Column | Index |
-|---|---|
-| `short_code` | Unique index (from `unique=True`) |
-| `custom_alias` | Unique index (from `unique=True`) |
-| `created_at` | B-tree index (`db_index=True`) |
 
 
 ## Setup
@@ -357,14 +273,14 @@ If you are logged into the admin in the same browser, Swagger sends the session 
 ```bash
 curl -i -u admin:yourpassword -X POST http://localhost:8000/api/v1/urls/ \
   -H "Content-Type: application/json" \
-  -d '{"original_url": "https://www.djangoproject.com/"}'
+  -d '{"original_url": "https://www.bugingo-innocent.me/"}'
 ```
 
 Response (`201 Created`):
 
 ```json
 {
-  "original_url": "https://www.djangoproject.com/",
+  "original_url": "https://www.bugingo-innocent.me/",
   "short_code": "aZ3kP9q",
   "short_url": "http://localhost:8000/aZ3kP9q/",
   "tags": [],
@@ -380,7 +296,7 @@ The owner is always the authenticated user; it is never read from the request bo
 ### List your URLs
 
 ```bash
-curl -u admin:yourpassword "http://localhost:8000/api/v1/urls/?page_size=2&ordering=-click_count"
+curl -u user:yourpassword "http://localhost:8000/api/v1/urls/?page_size=2&ordering=-click_count"
 ```
 
 Response (`200 OK`):
@@ -392,7 +308,7 @@ Response (`200 OK`):
   "previous": null,
   "results": [
     {
-      "original_url": "https://www.djangoproject.com/",
+      "original_url": "https://www.bugingo-innocent.me/",
       "short_code": "aZ3kP9q",
       "short_url": "http://localhost:8000/aZ3kP9q/",
       "tags": ["Work"],
