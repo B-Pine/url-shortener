@@ -21,15 +21,27 @@ def generate_code(length=CODE_LENGTH):
     return "".join(secrets.choice(ALPHABET) for _ in range(length))
 
 
-def create_short_url(original_url, owner, code_generator=generate_code):
+def create_short_url(
+    original_url,
+    owner,
+    *,
+    expires_at=None,
+    is_active=True,
+    tags=(),
+    code_generator=generate_code,
+):
     for _ in range(MAX_ATTEMPTS):
         try:
             with transaction.atomic():
-                return ShortURL.objects.create(
+                url = ShortURL.objects.create(
                     original_url=original_url,
                     short_code=code_generator(),
                     owner=owner,
+                    expires_at=expires_at,
+                    is_active=is_active,
                 )
+                url.tags.set(tags)
+                return url
         except IntegrityError:
             continue
     raise ShortCodeUnavailable()

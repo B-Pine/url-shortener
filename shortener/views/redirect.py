@@ -1,16 +1,22 @@
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
-from rest_framework.decorators import api_view
+from django.views.decorators.http import require_GET
 
 from shortener.models import ShortURL
 from shortener.services.clicks import record_click
 
 
-@api_view(["GET"])
+@require_GET
 def redirect_view(request, short_code):
+    """Public redirect for anyone with the link.
+
+    A plain Django view on purpose: DRF's authentication and its global
+    IsAuthenticated permission only apply to DRF views, so this stays public
+    while the API requires login.
+    """
     url = get_object_or_404(ShortURL.objects.active_urls(), short_code=short_code)
     record_click(
-        url=url,
+        url,
         ip_address=request.META.get("REMOTE_ADDR"),
         user_agent=request.META.get("HTTP_USER_AGENT", ""),
         referrer=request.META.get("HTTP_REFERER", ""),

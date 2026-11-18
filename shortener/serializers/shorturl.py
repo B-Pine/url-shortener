@@ -1,5 +1,6 @@
 from urllib.parse import urlsplit
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from shortener.models import ShortURL, Tag
@@ -9,7 +10,7 @@ from shortener.services.short_urls import create_short_url
 class ShortURLSerializer(serializers.ModelSerializer):
     short_url = serializers.SerializerMethodField()
     tags: "serializers.SlugRelatedField[Tag]" = serializers.SlugRelatedField(
-        many=True, read_only=True, slug_field="name"
+        many=True, slug_field="name", queryset=Tag.objects.all(), required=False
     )
 
     class Meta:
@@ -29,12 +30,6 @@ class ShortURLSerializer(serializers.ModelSerializer):
     def get_short_url(self, obj):
         return self.context["request"].build_absolute_uri(f"/{obj.short_code}/")
 
-    def create(self, validated_data):
-        return create_short_url(
-            validated_data["original_url"],
-            owner=self.context["request"].user,
-        )
-
     def validate_original_url(self, value):
         """Apply this service's policy on top of URLField's format check.
 
@@ -53,3 +48,15 @@ class ShortURLSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Links to this service can't be shortened.")
 
         return value
+
+    def validate_expires_at(self, value):
+        if value is not None and value <= timezone.now():
+            raise serializers.ValidationError("Expiry must be in the future.")
+        return value
+
+    def create(self, validated_data):
+        return create_short_url(
+            owner=self.context["request"].user,
+            tags=validated_data.pop("tags", []),
+            **validated_data,
+        )
