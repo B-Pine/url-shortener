@@ -29,12 +29,6 @@ class ShortURLSerializer(serializers.ModelSerializer):
     def get_short_url(self, obj):
         return self.context["request"].build_absolute_uri(f"/{obj.short_code}/")
 
-    def create(self, validated_data):
-        return create_short_url(
-            validated_data["original_url"],
-            owner=self.context["request"].user,
-        )
-
     def validate_original_url(self, value):
         """Apply this service's policy on top of URLField's format check.
 
@@ -53,3 +47,9 @@ class ShortURLSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Links to this service can't be shortened.")
 
         return value
+
+    def create(self, validated_data):
+        return create_short_url(
+            validated_data["original_url"],
+            owner=self.context["request"].user,
+        )
