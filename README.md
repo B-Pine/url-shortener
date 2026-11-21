@@ -404,6 +404,13 @@ Configuration lives in `pyproject.toml` (Ruff and mypy) and `.pre-commit-config.
 
 The mypy hook loads Django's settings to understand the models, so its `additional_dependencies` must include every package Django imports at startup: each app in `INSTALLED_APPS`, everything `settings.py` imports, and the PostgreSQL driver (`psycopg` and `psycopg-binary`). When a new app is added to `INSTALLED_APPS`, add it there too.
 
+> **Migrations run automatically.** On every start, the container runs
+> `docker-entrypoint.sh`, which applies pending migrations and then starts
+> Gunicorn. They can't run during `docker build` because the database only
+> exists at runtime. With several web replicas in production, you'd instead
+> run migrations once, as a separate one-off job before deploying, so
+> replicas don't race to migrate the same database.
+
 ## Roadmap
 
 - [x] **Module 5:** Project foundation, Docker, REST API, validation, Swagger docs
