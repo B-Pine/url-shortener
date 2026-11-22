@@ -6,9 +6,11 @@ from drf_spectacular.utils import (
     extend_schema_view,
 )
 from rest_framework import viewsets
+from rest_framework.permissions import IsAuthenticated
 
 from shortener.filters import ShortURLFilter, StableOrderingFilter
 from shortener.models import ShortURL
+from shortener.permissions import IsOwnerOrReadOnly
 from shortener.serializers.shorturl import ShortURLSerializer
 
 
@@ -47,6 +49,7 @@ from shortener.serializers.shorturl import ShortURLSerializer
 )
 class ShortURLViewSet(viewsets.ModelViewSet):
     serializer_class = ShortURLSerializer
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
     lookup_field = "short_code"
     filter_backends = [DjangoFilterBackend, StableOrderingFilter]
     filterset_class = ShortURLFilter
