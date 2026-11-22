@@ -17,5 +17,9 @@ class ShortURLQuerySet(models.QuerySet):
     def with_relations(self):
         return self.select_related("owner").prefetch_related("tags")
 
+    def for_owner(self, user):
+        """URLs owned by user: the base of every per-user query (API, Free cap, analytics)."""
+        return self.filter(owner=user)
+
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)

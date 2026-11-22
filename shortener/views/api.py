@@ -56,4 +56,4 @@ class ShortURLViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return ShortURL.objects.none()
-        return ShortURL.objects.filter(owner=self.request.user).prefetch_related("tags")
+        return ShortURL.objects.for_owner(self.request.user).prefetch_related("tags")
