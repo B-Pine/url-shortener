@@ -1,4 +1,5 @@
 from .login import LoginView
+from .password import PasswordChangeView
 from .register import RegisterView
 
-__all__ = ["RegisterView", "LoginView"]
+__all__ = ["LoginView", "PasswordChangeView", "RegisterView"]
