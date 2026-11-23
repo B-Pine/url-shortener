@@ -39,9 +39,13 @@ class ShortURLSerializer(serializers.ModelSerializer):
         time, and fetching user-supplied URLs server-side is an SSRF risk
         (handled by the preview service in Module 9).
         """
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise serializers.ValidationError("URLs can't contain control characters.")
         parts = urlsplit(value)
         if parts.scheme not in {"http", "https"}:
             raise serializers.ValidationError("Only http and https URLs can be shortened.")
+        if parts.username or parts.password:
+            raise serializers.ValidationError("URLs with embedded credentials aren't allowed.")
 
         own_host = self.context["request"].get_host().split(":")[0]
         if parts.hostname == own_host:
