@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -8,6 +9,9 @@ PASSWORD = "S3cure-pass-123"
 
 
 class JWTAuthTests(APITestCase):
+    def setUp(self):
+        cache.clear()  # login is throttled per IP; each test starts with a fresh count
+
     @classmethod
     def setUpTestData(cls):
         cls.user = User.objects.create_user(

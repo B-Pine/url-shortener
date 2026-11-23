@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -8,6 +9,9 @@ PASSWORD = "S3cure-pass-123"
 
 
 class RegisterTests(APITestCase):
+    def setUp(self):
+        cache.clear()  # login is throttled per IP; each test starts with a fresh count
+
     def register(self, **overrides):
         payload = {"username": "ana", "email": "ana@example.com", "password": PASSWORD}
         payload.update(overrides)
