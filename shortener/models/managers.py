@@ -1,5 +1,6 @@
 from django.db import models
-from django.db.models import Q
+from django.db.models import Count, Q
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 
@@ -27,3 +28,30 @@ class ShortURLQuerySet(models.QuerySet):
 
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)
+
+
+class ClickQuerySet(models.QuerySet):
+    def since(self, moment):
+        return self.filter(clicked_at__gte=moment)
+
+    def totals(self, since):
+        """All-time and recent counts in one query (conditional aggregation)."""
+        return self.aggregate(
+            total=Count("id"),
+            recent=Count("id", filter=Q(clicked_at__gte=since)),
+        )
+
+    def daily_counts(self):
+        """One row per calendar day that has clicks: GROUP BY the date part of clicked_at."""
+        return (
+            self.annotate(day=TruncDate("clicked_at"))
+            .values("day")
+            .annotate(clicks=Count("id"))
+            .order_by("day")
+        )
+
+    def by_country(self):
+        return self.values("country").annotate(clicks=Count("id")).order_by("-clicks", "country")
+
+
+ClickManager = models.Manager.from_queryset(ClickQuerySet)
