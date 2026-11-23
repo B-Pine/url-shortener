@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -60,3 +61,9 @@ class ShortURLViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return ShortURL.objects.none()
         return ShortURL.objects.for_owner(self.request.user).prefetch_related("tags")
+
+    def get_object(self):
+        queryset = self.filter_queryset(self.get_queryset())
+        url = get_object_or_404(queryset.matching_code(self.kwargs[self.lookup_field]))
+        self.check_object_permissions(self.request, url)
+        return url

@@ -93,6 +93,24 @@ class CustomAliasAPITests(APITestCase):
         self.assertEqual(first.status_code, status.HTTP_200_OK)
         self.assertEqual(again.status_code, status.HTTP_200_OK)
 
+    def test_api_detail_finds_url_by_alias(self):
+        code = self.create(custom_alias="my-link").data["short_code"]
+
+        response = self.client.get(reverse("shorturl-detail", args=["my-link"]))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["short_code"], code)
+
+    def test_api_update_by_alias(self):
+        self.create(custom_alias="my-link")
+
+        response = self.client.patch(
+            reverse("shorturl-detail", args=["my-link"]), {"is_active": False}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["is_active"])
+
 
 class CustomAliasServiceTests(TestCase):
     @classmethod
