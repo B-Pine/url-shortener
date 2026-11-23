@@ -138,6 +138,9 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_THROTTLE_RATES": {"login": "5/min"},
+    # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
+    # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.
+    "NUM_PROXIES": config("NUM_PROXIES", default=0, cast=int),
 }
 
 SIMPLE_JWT = {

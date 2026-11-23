@@ -33,3 +33,21 @@ class LoginThrottleTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_spoofed_forwarded_for_header_does_not_reset_the_limit(self):
+        for i in range(5):
+            self.client.post(
+                reverse("auth-login"),
+                {"username": "nobody", "password": "wrong"},
+                format="json",
+                HTTP_X_FORWARDED_FOR=f"203.0.113.{i}",
+            )
+
+        response = self.client.post(
+            reverse("auth-login"),
+            {"username": "nobody", "password": "wrong"},
+            format="json",
+            HTTP_X_FORWARDED_FOR="203.0.113.99",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
