@@ -51,3 +51,23 @@ class LoginThrottleTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class RegisterThrottleTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+
+    def register(self, username, password):
+        return self.client.post(
+            reverse("auth-register"),
+            {"username": username, "email": f"{username}@example.com", "password": password},
+            format="json",
+        )
+
+    def test_eleventh_sign_up_attempt_in_an_hour_is_429(self):
+        for i in range(10):
+            self.register(f"user{i}", "password")  # rejected as weak, but still counted
+
+        response = self.register("real", "S3cure-pass-123")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)

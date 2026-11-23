@@ -138,7 +138,12 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
-    "DEFAULT_THROTTLE_RATES": {"login": "5/min"},
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "5/min",
+        "login_username": "10/hour",
+        "register": "10/hour",
+        "password_change": "5/hour",
+    },
     # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
     # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.
     "NUM_PROXIES": config("NUM_PROXIES", default=0, cast=int),
