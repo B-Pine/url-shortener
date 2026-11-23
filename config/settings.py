@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
     "django_filters",
     "drf_spectacular",
     "accounts",
@@ -144,7 +145,12 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
+    # access token cannot be revoked, so keeping them short:
+    # after logout a leaked one is useful atmost 5 minutes.
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=5),
+    # Fixed lifetime, deliberately not rotated: SimpleJWT gives each rotated
+    # token a fresh expiry and has no reuse detection, so a thief who refreshes
+    # first could keep a session alive indefinitely. Logout blacklists it.
     "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
     "SIGNING_KEY": config("JWT_SIGNING_KEY", default=SECRET_KEY),
     "CHECK_REVOKE_TOKEN": True,
