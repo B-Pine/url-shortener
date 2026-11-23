@@ -4,7 +4,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from shortener.models import ShortURL, Tag
-from shortener.services.short_urls import create_short_url
+from shortener.services.short_urls import create_short_url, update_short_url
 
 
 class ShortURLSerializer(serializers.ModelSerializer):
@@ -60,3 +60,6 @@ class ShortURLSerializer(serializers.ModelSerializer):
             tags=validated_data.pop("tags", []),
             **validated_data,
         )
+
+    def update(self, instance, validated_data):
+        return update_short_url(instance, tags=validated_data.pop("tags", None), **validated_data)

@@ -1,20 +1,50 @@
 import secrets
 import string
 
+from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
-from rest_framework.exceptions import APIException
+from django.utils import timezone
+from rest_framework.exceptions import APIException, PermissionDenied
 
 from shortener.models import ShortURL
 
 ALPHABET = string.ascii_letters + string.digits
 CODE_LENGTH = 7
 MAX_ATTEMPTS = 5
+FREE_ACTIVE_URL_LIMIT = 10
 
 
 class ShortCodeUnavailable(APIException):
     status_code = 503
     default_detail = "Could not generate a unique short code. Please try again."
     default_code = "short_code_unavailable"
+
+
+class ActiveURLLimitReached(PermissionDenied):
+    default_detail = (
+        f"Free accounts can have at most {FREE_ACTIVE_URL_LIMIT} active URLs. "
+        "Deactivate one or upgrade to Premium."
+    )
+    default_code = "active_url_limit"
+
+
+def _is_live(url):
+    """Python twin of active_urls(), for a single object already in memory."""
+    return url.is_active and (url.expires_at is None or url.expires_at > timezone.now())
+
+
+def _check_active_url_limit(owner):
+    """Raise if a Free owner is at the cap. Must run inside transaction.atomic().
+
+    The owner's row is locked first so two concurrent requests can't both
+    count 9 and both insert: the second waits here until the
+    first commits, then counts again.
+    """
+    if owner.is_premium:
+        return
+    get_user_model().objects.select_for_update().get(pk=owner.pk)
+    if ShortURL.objects.for_owner(owner).active_urls().count() >= FREE_ACTIVE_URL_LIMIT:
+        raise ActiveURLLimitReached()
 
 
 def generate_code(length=CODE_LENGTH):
@@ -30,18 +60,39 @@ def create_short_url(
     tags=(),
     code_generator=generate_code,
 ):
-    for _ in range(MAX_ATTEMPTS):
-        try:
-            with transaction.atomic():
-                url = ShortURL.objects.create(
-                    original_url=original_url,
-                    short_code=code_generator(),
-                    owner=owner,
-                    expires_at=expires_at,
-                    is_active=is_active,
-                )
-                url.tags.set(tags)
-                return url
-        except IntegrityError:
-            continue
-    raise ShortCodeUnavailable()
+    with transaction.atomic():
+        if is_active:
+            _check_active_url_limit(owner)
+        for _ in range(MAX_ATTEMPTS):
+            try:
+                with transaction.atomic():
+                    url = ShortURL.objects.create(
+                        original_url=original_url,
+                        short_code=code_generator(),
+                        owner=owner,
+                        expires_at=expires_at,
+                        is_active=is_active,
+                    )
+                    url.tags.set(tags)
+                    return url
+            except IntegrityError:
+                continue
+        raise ShortCodeUnavailable()
+
+
+def update_short_url(url, *, tags=None, **changes):
+    """Apply changes, enforcing the Free cap if the URL becomes active again.
+
+    Saves only the changed columns, so a click recorded meanwhile isn't
+    overwritten by a stale click_count.
+    """
+    with transaction.atomic():
+        was_live = _is_live(url)
+        for field, value in changes.items():
+            setattr(url, field, value)
+        if not was_live and _is_live(url):
+            _check_active_url_limit(url.owner)
+        url.save(update_fields=list(changes))
+        if tags is not None:
+            url.tags.set(tags)
+        return url
