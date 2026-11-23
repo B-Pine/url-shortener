@@ -4,7 +4,7 @@ import string
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from rest_framework.exceptions import APIException, PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from shortener.models import ShortURL
 
@@ -26,6 +26,10 @@ class ActiveURLLimitReached(PermissionDenied):
         "Deactivate one or upgrade to Premium."
     )
     default_code = "active_url_limit"
+
+
+def _alias_taken():
+    return ValidationError({"custom_alias": ["This alias is already taken."]})
 
 
 def _is_live(url):
@@ -55,6 +59,7 @@ def create_short_url(
     original_url,
     owner,
     *,
+    custom_alias=None,
     expires_at=None,
     is_active=True,
     tags=(),
@@ -64,11 +69,16 @@ def create_short_url(
         if is_active:
             _check_active_url_limit(owner)
         for _ in range(MAX_ATTEMPTS):
+            code = code_generator()
+            # Codes and aliases share /<code>/, so never hand out someone's alias.
+            if ShortURL.objects.filter(custom_alias=code).exists():
+                continue
             try:
                 with transaction.atomic():
                     url = ShortURL.objects.create(
                         original_url=original_url,
-                        short_code=code_generator(),
+                        short_code=code,
+                        custom_alias=custom_alias,
                         owner=owner,
                         expires_at=expires_at,
                         is_active=is_active,
@@ -76,6 +86,9 @@ def create_short_url(
                     url.tags.set(tags)
                     return url
             except IntegrityError:
+                # a new code fixes a code collision; nothing fixes a taken alias.
+                if custom_alias and ShortURL.objects.filter(custom_alias=custom_alias).exists():
+                    raise _alias_taken() from None
                 continue
         raise ShortCodeUnavailable()
 
@@ -84,15 +97,20 @@ def update_short_url(url, *, tags=None, **changes):
     """Apply changes, enforcing the Free cap if the URL becomes active again.
 
     Saves only the changed columns, so a click recorded meanwhile isn't
-    overwritten by a stale click_count.
+    overwritten by a stale click_count. The only unique column a clent
+    can change is custom_alias, so an IntegrityError here means another
+    request took the alias first.
     """
-    with transaction.atomic():
-        was_live = _is_live(url)
-        for field, value in changes.items():
-            setattr(url, field, value)
-        if not was_live and _is_live(url):
-            _check_active_url_limit(url.owner)
-        url.save(update_fields=list(changes))
-        if tags is not None:
-            url.tags.set(tags)
-        return url
+    try:
+        with transaction.atomic():
+            was_live = _is_live(url)
+            for field, value in changes.items():
+                setattr(url, field, value)
+            if not was_live and _is_live(url):
+                _check_active_url_limit(url.owner)
+            url.save(update_fields=list(changes))
+            if tags is not None:
+                url.tags.set(tags)
+            return url
+    except IntegrityError:
+        raise _alias_taken() from None

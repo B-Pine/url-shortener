@@ -21,5 +21,9 @@ class ShortURLQuerySet(models.QuerySet):
         """URLs owned by user: the base of every per-user query (API, Free cap, analytics)."""
         return self.filter(owner=user)
 
+    def matching_code(self, code):
+        """URLs reachable at /<code>/: by generated short code or by custom alias."""
+        return self.filter(Q(short_code=code) | Q(custom_alias=code))
+
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)
