@@ -7,7 +7,7 @@ LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 
 
 class LoginView(TokenObtainPairView):
-    """SimpleJWT's login, limited to 5 attempts per minute per client IP.
+    """SimpleJWT's login.
 
     Slows down password guessing; failed and successful attempts both count.
     Counts live in Django's cache: today the per-process memory cache, so
