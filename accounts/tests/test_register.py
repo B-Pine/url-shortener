@@ -65,3 +65,11 @@ class RegisterTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("access", response.data)
+
+    def test_rejects_duplicate_username_ignoring_case(self):
+        self.register(username="Alice", email="alice@example.com")
+
+        response = self.register(username="alice", email="other@example.com")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", response.data["errors"])
