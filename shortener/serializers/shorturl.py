@@ -1,7 +1,11 @@
+import ipaddress
 import re
 from urllib.parse import urlsplit
 
+from django.conf import settings
+from django.http.request import split_domain_port
 from django.utils import timezone
+from django.utils.http import is_same_domain
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
@@ -53,12 +57,25 @@ class ShortURLSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Only http and https URLs can be shortened.")
         if parts.username or parts.password:
             raise serializers.ValidationError("URLs with embedded credentials aren't allowed.")
-
-        own_host = self.context["request"].get_host().split(":")[0]
-        if parts.hostname == own_host:
+        if self._points_to_this_service(parts.hostname or ""):
             raise serializers.ValidationError("Links to this service can't be shortened.")
-
         return value
+
+    def _points_to_this_service(self, hostname):
+        """True for any name this service answers to, or a loopback address.
+
+        Checks every ALLOWED_HOSTS pattern (a leading dot covers subdomains),
+        not only the host of the current request, so a link created via
+        localhost can't point at 127.0.0.1 and loop back to this service.
+        """
+        request_host, _ = split_domain_port(self.context["request"].get_host())
+        patterns = [request_host, *(host for host in settings.ALLOWED_HOSTS if host != "*")]
+        if any(is_same_domain(hostname, pattern.lower()) for pattern in patterns):
+            return True
+        try:
+            return ipaddress.ip_address(hostname.strip("[]")).is_loopback
+        except ValueError:
+            return False
 
     def validate_custom_alias(self, value):
         if not value:
