@@ -104,6 +104,8 @@ sequenceDiagram
 - **Repository layer as named QuerySet methods.** Query logic lives in custom QuerySets exposed through managers, not in views or services:
   - `ShortURLQuerySet`: `for_owner()`, `active_urls()`, `expired_urls()`, `popular_urls()`, `with_relations()`, `matching_code()`
   - `ClickQuerySet`: `since()`, `totals()`, `daily_counts()`, `by_country()`
+  - **DELETE removes, PATCH deactivates.** The brief allows either; both are offered. `PATCH {"is_active": false}` is the reversible option: the link stops redirecting, its click history is kept, and it no longer counts toward the Free limit. `DELETE` is for when the owner wants it gone: the URL and its clicks are removed (`on_delete=CASCADE`). Click rows hold IP addresses, which are personal data, so a real delete honours a request to erase them, and it frees the alias for reuse. A soft delete would need every query to filter out deleted rows, plus a rule for whether deleted aliases stay reserved.
+- **Lookups always resolve to one URL.** Codes and aliases share one namespace, checked before insert. If a race ever let a short code and an alias collide, `by_code()` returns the short code's URL (the permanent identity) instead of failing.
 
   Services call these by name (what they want), and the QuerySet knows how. They stay QuerySets rather than being wrapped in separate repository classes, because DRF's filtering, ordering, and pagination need a QuerySet to chain onto. They chain anywhere: `ShortURL.objects.for_owner(user).active_urls()`, `url.clicks.since(start).by_country()`.
 
@@ -274,7 +276,7 @@ All settings are read from `.env` (see `.env.example`).
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Yes | Used by the `db` container to create the database |
 | `DATABASE_URL` | Yes | Connection string used by Django, e.g. `postgres://user:pass@db:5432/name` |
 | `JWT_SIGNING_KEY` | No (default: `SECRET_KEY`) | Separate key for signing JWTs. Rotating it signs out every JWT user without affecting sessions or password-reset links |
-| `NUM_PROXIES` | No (default `0`) | Number of trusted reverse proxies in front of the app. `0` ignores `X-Forwarded-For` (clients can forge it); set it only when proxies you control set that header |
+| `NUM_PROXIES` | No (default `0`) | Number of trusted reverse proxies in front of the app. Used by the rate limits and click tracking to find the client IP. `0` ignores `X-Forwarded-For` (clients can forge it); set it only when proxies you control set that header |
 | `DB_LOG_LEVEL` | No (default `INFO`) | Set to `DEBUG` (with `DEBUG=True`) to log every SQL query, handy for spotting N+1 problems |
 | `WEB_CONCURRENCY` | No | Number of Gunicorn workers in production |
 
@@ -368,31 +370,32 @@ Premium users can set `custom_alias` on create or update: 3 to 30 letters, digit
 
 | Endpoint | Limit | Counted per |
 |---|---|---|
-| `POST /auth/login/` | 5 per minute | Client IP |
-| `POST /auth/login/` | 10 per hour | Username (from any IP) |
-| `POST /auth/register/` | 10 per hour | Client IP |
-| `POST /auth/password/change/` | 5 per hour | User |
+| `POST /auth/login/` | 5 **failed** attempts per minute | Client IP |
+| `POST /auth/login/` | 10 **failed** attempts per hour | Username (from any IP) |
+| `POST /auth/register/` | 10 attempts per hour | Client IP |
+| `POST /auth/password/change/` | 5 attempts per hour | User |
 
-Exceeding a limit returns `429 Too Many Requests` with a `Retry-After` header. Failed and successful attempts both count.
+Exceeding a limit returns `429 Too Many Requests` with a `Retry-After` header.
 
-- The **per-IP** login limit slows down guessing from one machine. The **per-username** limit stops guessing spread across many IPs.
-- The client IP is the connecting address. `X-Forwarded-For` is ignored unless `NUM_PROXIES` is set, because clients can write any value into that header and would otherwise get a fresh limit with every request.
-- The **register** limit stops scripts from multiplying the Free quota by creating many accounts.
+- **Login limits count failed attempts only.** Guessing a password is a series of failures, while people who type their password correctly aren't attacking anything. Counting only failures means many users behind one IP (a campus, an office) can all log in.
+- **The per-IP limit** slows down guessing from one machine. **The per-username limit** stops guessing spread across many IPs.
+- **The client IP is the connecting address.** `X-Forwarded-For` is ignored unless `NUM_PROXIES` is set, because clients can write any value into that header and would otherwise get a fresh limit with every request. Click tracking reads the IP with the same rules.
+- **The register limit** stops scripts from multiplying the Free quota by creating many accounts.
 
 ## Security Decisions
 
 - **Basic authentication was removed.** It sent the password with every request, and Django re-ran the deliberately slow PBKDF2 hash on each one. A JWT is checked with a fast signature verification.
 - **Short access tokens, fixed refresh tokens, no rotation.** Access tokens can't be revoked without server-side state, so they live 5 minutes. Refresh tokens are **not** rotated on use: SimpleJWT gives each rotated token a fresh expiry and has no reuse detection, so a thief who refreshes first could keep a stolen session alive indefinitely. A fixed refresh token dies after 1 day at the latest, and logout or a password change kills it immediately.
 - **The tier is never put in the token.** The user is loaded from the database on each request, so an upgrade or downgrade applies immediately.
-- **URL inputs are sanitized.** Only `http`/`https`; no links to this service; no control characters; no embedded credentials (`https://paypal.com@evil.example` really points to `evil.example`, a common phishing trick).
+- **URL inputs are sanitized.** Only `http`/`https`; no control characters; no embedded credentials (`https://paypal.com@evil.example` really points to `evil.example`, a common phishing trick); and no links back to this service: any host in `ALLOWED_HOSTS` (including subdomain patterns) or a loopback address such as `127.0.0.1` or `[::1]`.
 - **Passwords** are stored with Django's PBKDF2 hashing and checked against Django's validators on sign-up and password change.
 
 **Known limitations**
 
 - **Credential stuffing** (one attempt per account across many accounts and IPs) is not stopped by rate limits; it would need breached-password checks or MFA.
-- **Shared IPs:** users behind one public IP (an office or a mobile carrier) share the per-IP login limit.
 - **Temporary lockout:** an attacker can use up a victim's per-username attempts, blocking that account for up to an hour.
-- **Per-process counts:** throttle counts live in Django's default in-memory cache, so each Gunicorn worker counts separately. Module 8 moves the cache to Redis.
+- - **Per-process counts:** throttle counts live in Django's default in-memory cache, which each Gunicorn worker process keeps separately. With `WEB_CONCURRENCY=4`, an ttacker whose requests are spread across the workers gets up to 4 times each limit (20 failed logins per minute per IP instead of 5). Module 8 moves the cache to Redis, which all workers share.
+- **Shared IPs and failed attempts:** users behind one IP still share the failed-attempt count, so several mistyped passwords in the same minute can briefly block that IP.
 - **Token table growth:** every login adds a row to `OutstandingToken`. SimpleJWT's `flushexpiredtokens` command removes expired ones; Module 8 schedules it with Celery Beat.
 
 ## API Endpoints

@@ -4,7 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permission import IsPremium
+from accounts.permissions import IsPremium
 from shortener.models import ShortURL
 from shortener.serializers import AnalyticsQuerySerializer, URLAnalyticsSerializer
 from shortener.services.analytics import get_url_analytics
