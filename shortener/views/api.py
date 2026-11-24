@@ -1,3 +1,4 @@
+from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -6,9 +7,11 @@ from drf_spectacular.utils import (
     extend_schema_view,
 )
 from rest_framework import viewsets
+from rest_framework.permissions import IsAuthenticated
 
 from shortener.filters import ShortURLFilter, StableOrderingFilter
 from shortener.models import ShortURL
+from shortener.permissions import IsOwnerOrReadOnly
 from shortener.serializers.shorturl import ShortURLSerializer
 
 
@@ -47,6 +50,7 @@ from shortener.serializers.shorturl import ShortURLSerializer
 )
 class ShortURLViewSet(viewsets.ModelViewSet):
     serializer_class = ShortURLSerializer
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
     lookup_field = "short_code"
     filter_backends = [DjangoFilterBackend, StableOrderingFilter]
     filterset_class = ShortURLFilter
@@ -56,4 +60,12 @@ class ShortURLViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return ShortURL.objects.none()
-        return ShortURL.objects.filter(owner=self.request.user).prefetch_related("tags")
+        return ShortURL.objects.for_owner(self.request.user).prefetch_related("tags")
+
+    def get_object(self):
+        queryset = self.filter_queryset(self.get_queryset())
+        url = queryset.by_code(self.kwargs[self.lookup_field])
+        if url is None:
+            raise Http404
+        self.check_object_permissions(self.request, url)
+        return url

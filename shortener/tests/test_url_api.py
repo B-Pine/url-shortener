@@ -13,7 +13,7 @@ class ShortURLListQueryCountTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
         cls.owner = User.objects.create_user(
-            username="ana", email="ana@example.com", password="pass12345"
+            username="ana", email="ana@example.com", tier=User.Tier.PREMIUM, password="pass12345"
         )
         cls.tags = [Tag.objects.create(name=f"query-test-{i}") for i in range(3)]
 

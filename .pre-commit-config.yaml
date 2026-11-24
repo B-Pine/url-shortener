@@ -25,6 +25,7 @@ repos:
         additional_dependencies:
           - django-stubs[compatible-mypy]
           - djangorestframework-stubs[compatible-mypy]
+          - djangorestframework-simplejwt==5.5.1
           - django
           - djangorestframework
           - drf-spectacular

@@ -22,4 +22,7 @@ RUN SECRET_KEY=build-only DATABASE_URL=sqlite:///tmp.db python manage.py collect
 
 USER appuser
 
+# Migrations need a live database, which only exists at runtime, so they run
+# at container start (see docker-entrypoint.sh), never in a RUN step.
+ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--threads", "4"]

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import dj_database_url
@@ -25,6 +26,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
     "django_filters",
     "drf_spectacular",
     "accounts",
@@ -131,10 +133,32 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "config.pagination.StandardResultsSetPagination",
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.BasicAuthentication",
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        # kept for admin and browsable API (CSRF-Protected)
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "5/min",
+        "login_username": "10/hour",
+        "register": "10/hour",
+        "password_change": "5/hour",
+    },
+    # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
+    # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.
+    "NUM_PROXIES": config("NUM_PROXIES", default=0, cast=int),
+}
+
+SIMPLE_JWT = {
+    # access token cannot be revoked, so keeping them short:
+    # after logout a leaked one is useful atmost 5 minutes.
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=5),
+    # Fixed lifetime, deliberately not rotated: SimpleJWT gives each rotated
+    # token a fresh expiry and has no reuse detection, so a thief who refreshes
+    # first could keep a session alive indefinitely. Logout blacklists it.
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    "SIGNING_KEY": config("JWT_SIGNING_KEY", default=SECRET_KEY),
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 SPECTACULAR_SETTINGS = {
