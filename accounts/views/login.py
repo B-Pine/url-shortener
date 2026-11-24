@@ -1,5 +1,9 @@
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.views import TokenObtainPairView
+
+from accounts.throttles import LoginIPThrottle, LoginUsernameThrottle
+
+LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 
 
 class LoginView(TokenObtainPairView):
@@ -11,5 +15,12 @@ class LoginView(TokenObtainPairView):
     to Redis in Module 8 makes the limit shared across processes.
     """
 
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "login"
+    throttle_classes = LOGIN_THROTTLES
+
+    def post(self, request, *args, **kwargs):
+        try:
+            return super().post(request, *args, **kwargs)
+        except AuthenticationFailed:
+            for throttle_class in LOGIN_THROTTLES:
+                throttle_class().record_failure(request, self)
+            raise
