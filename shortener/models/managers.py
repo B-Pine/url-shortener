@@ -1,5 +1,5 @@
 from django.db import models
-from django.db.models import Count, Q
+from django.db.models import Case, Count, Q, When
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
@@ -25,6 +25,20 @@ class ShortURLQuerySet(models.QuerySet):
     def matching_code(self, code):
         """URLs reachable at /<code>/: by generated short code or by custom alias."""
         return self.filter(Q(short_code=code) | Q(custom_alias=code))
+
+    def by_code(self, code):
+        """The one URL at /<code>/, or None.
+
+        Codes and aliases share a namespace, checked in app code before insert.
+        If a race ever let a short code and an alias collide, the short code
+        wins (it is the permanent identity), so lookups never fail with
+        MultipleObjectsReturned.
+        """
+        return (
+            self.matching_code(code)
+            .order_by(Case(When(short_code=code, then=0), default=1))
+            .first()
+        )
 
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)

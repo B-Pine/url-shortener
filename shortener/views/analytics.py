@@ -1,4 +1,4 @@
-from django.shortcuts import get_object_or_404
+from django.http import Http404
 from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -28,6 +28,8 @@ class URLAnalyticsView(APIView):
     def get(self, request, short_code):
         query = AnalyticsQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        url = get_object_or_404(ShortURL.objects.for_owner(request.user).matching_code(short_code))
+        url = ShortURL.objects.for_owner(request.user).by_code(short_code)
+        if url is None:
+            raise Http404
         analytics = get_url_analytics(url, days=query.validated_data["days"])
         return Response(URLAnalyticsSerializer(analytics).data)

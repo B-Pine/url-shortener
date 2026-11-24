@@ -1,4 +1,4 @@
-from django.shortcuts import get_object_or_404
+from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -64,6 +64,8 @@ class ShortURLViewSet(viewsets.ModelViewSet):
 
     def get_object(self):
         queryset = self.filter_queryset(self.get_queryset())
-        url = get_object_or_404(queryset.matching_code(self.kwargs[self.lookup_field]))
+        url = queryset.by_code(self.kwargs[self.lookup_field])
+        if url is None:
+            raise Http404
         self.check_object_permissions(self.request, url)
         return url
