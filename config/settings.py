@@ -65,6 +65,10 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 DATABASES = {"default": dj_database_url.parse(config("DATABASE_URL"))}
+DATABASES["default"]["CONN_MAX_AGE"] = config(
+    "DB_CONN_MAX_AGE", default=60, cast=int
+)  # keep the connection open for up to 60 s and reuse it
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 
 AUTH_USER_MODEL = "accounts.User"
 
