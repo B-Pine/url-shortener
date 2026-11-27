@@ -22,6 +22,7 @@ env:
   DEBUG: "False"
   ALLOWED_HOSTS: localhost,127.0.0.1
   DATABASE_URL: postgres://shortener:shortener@localhost:5432/shortener
+  REDIS_URL: redis://localhost:6379/0
 
 jobs:
   lint:
@@ -60,6 +61,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U shortener -d shortener"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10

@@ -18,7 +18,7 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY . .
 
-RUN SECRET_KEY=build-only DATABASE_URL=sqlite:///tmp.db python manage.py collectstatic --noinput
+RUN SECRET_KEY=build-only DATABASE_URL=sqlite:///tmp.db REDIS_URL=redis://build-only:6379/0 python manage.py collectstatic --noinput
 
 USER appuser
 
