@@ -24,5 +24,15 @@ class ShortURL(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     objects = URLManager()
 
+    # The alias as loaded from the database, so changing it can also clear the
+    # old alias's cached redirect (see shortener/signals.py).
+    _loaded_alias: str | None = None
+
     def __str__(self):
         return f"{self.short_code} -> {self.original_url}"
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._loaded_alias = instance.__dict__.get("custom_alias")
+        return instance

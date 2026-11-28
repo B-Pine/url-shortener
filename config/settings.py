@@ -1,3 +1,4 @@
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -70,6 +71,10 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
 )  # keep the connection open for up to 60 s and reuse it
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 
+
+# true when running "manage.py test"
+TESTING = sys.argv[1:2] == ["test"]
+
 # Shared by every Gunicorn worker and Celery process (unlike the per-process
 # default LocMem cache), so throttle counts and cached redirects are the same
 # everywhere. Database 0 is the cache; Celery's queue uses another one.
@@ -77,7 +82,13 @@ CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": config("REDIS_URL"),
-        "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
+        "KEY_PREFIX": "test" if TESTING else "",
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            # Fail fast instead of hanging a request when Redis is unreachable.
+            "SOCKET_CONNECTION_TIMEOUT": 1,
+            "SOCKET_TIMEOUT": 1,
+        },
     }
 }
 

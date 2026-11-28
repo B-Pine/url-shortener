@@ -22,10 +22,12 @@ repos:
     rev: v2.4.1
     hooks:
       - id: mypy
+        args: ["--show-traceback"]
         additional_dependencies:
           - django-stubs[compatible-mypy]
           - djangorestframework-stubs[compatible-mypy]
           - djangorestframework-simplejwt==5.5.1
+          - django-redis==7.0.0
           - django
           - djangorestframework
           - drf-spectacular
