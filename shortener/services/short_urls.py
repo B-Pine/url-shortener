@@ -108,6 +108,9 @@ def update_short_url(url, *, tags=None, **changes):
                 setattr(url, field, value)
             if not was_live and _is_live(url):
                 _check_active_url_limit(url.owner)
+                if url.archived_at is not None:
+                    url.archived_at = None
+                    changes["archived_at"] = None
             url.save(update_fields=list(changes))
             if tags is not None:
                 url.tags.set(tags)

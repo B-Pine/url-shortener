@@ -32,10 +32,11 @@ class ShortURLSerializer(serializers.ModelSerializer):
             "tags",
             "is_active",
             "expires_at",
+            "archived_at",
             "click_count",
             "created_at",
         ]
-        read_only_fields = ["short_code", "click_count", "created_at"]
+        read_only_fields = ["short_code", "click_count", "created_at", "archived_at"]
 
     def get_short_url(self, obj):
         code = obj.custom_alias or obj.short_code

@@ -22,6 +22,7 @@ class ShortURL(models.Model):
     click_count = models.PositiveIntegerField(default=0)
     tags = models.ManyToManyField(Tag, related_name="urls", blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
     objects = URLManager()
 
     # The alias as loaded from the database, so changing it can also clear the

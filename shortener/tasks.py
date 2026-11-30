@@ -5,6 +5,7 @@ from django.db import IntegrityError, OperationalError
 from kombu.exceptions import OperationalError as BrokerUnavailable
 from redis.exceptions import RedisError
 
+from shortener.services.archive import archive_expired_urls
 from shortener.services.clicks import record_click
 
 logger = logging.getLogger(__name__)
@@ -41,3 +42,10 @@ def track_click(url_id, ip_address, user_agent, referrer):
             "Task queue unavailable; recording click %s directly.", url_id, exc_info=True
         )
         record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)
+
+
+@shared_task
+def archive_expired_urls_task():
+    """Nightly (Celery Beat): archive URLs expired for more than the grace period."""
+    count = archive_expired_urls()
+    logger.info("Archived %s expired URLs.", count)

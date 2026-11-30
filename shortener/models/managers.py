@@ -40,6 +40,10 @@ class ShortURLQuerySet(models.QuerySet):
             .first()
         )
 
+    def archivable(self, cutoff):
+        """Expired at or before cutoff and not archived yet."""
+        return self.filter(expires_at__lte=cutoff, archived_at__isnull=True)
+
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)
 

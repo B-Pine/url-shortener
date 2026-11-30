@@ -177,6 +177,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.tasks.flush_expired_tokens_task",
         "schedule": crontab(hour=3, minute=0),
     },
+    "archive-expired-urls": {
+        "task": "shortener.tasks.archive_expired_urls_task",
+        "schedule": crontab(hour=2, minute=30),
+    },
 }
 
 REST_FRAMEWORK = {
