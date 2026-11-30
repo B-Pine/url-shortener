@@ -3,8 +3,8 @@ from django.views.decorators.http import require_GET
 
 from config.client_ip import get_client_ip
 from shortener.models import ShortURL
-from shortener.services.clicks import record_click
 from shortener.services.redirect_cache import cache_redirect, get_cached_redirect
+from shortener.tasks import track_click
 
 
 @require_GET
@@ -16,6 +16,7 @@ def redirect_view(request, short_code):
     A plain Django view on purpose: DRF's authentication and its global
     IsAuthenticated permission only apply to DRF views, so this stays public
     while the API requires login.
+    Every request queues its click (write-behind); the worker stores it
     """
     target = get_cached_redirect(short_code)
     if target is None:
@@ -23,7 +24,7 @@ def redirect_view(request, short_code):
         if url is None:
             raise Http404("No active URL at this address.")
         target = cache_redirect(short_code, url)
-    record_click(
+    track_click(
         target["url_id"],
         ip_address=get_client_ip(request),
         user_agent=request.META.get("HTTP_USER_AGENT", ""),

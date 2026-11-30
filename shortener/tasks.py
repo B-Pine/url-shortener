@@ -1,0 +1,43 @@
+import logging
+
+from celery import shared_task
+from django.db import IntegrityError, OperationalError
+from kombu.exceptions import OperationalError as BrokerUnavailable
+from redis.exceptions import RedisError
+
+from shortener.services.clicks import record_click
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task(
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    retry_backoff_max=60,
+    retry_jitter=True,
+    max_retries=5,
+)
+def track_click_task(url_id, ip_address, user_agent, referrer):
+    """Write-behind: store a click outside the redirect request.
+
+    Database hiccups (OperationalError) are retried with growing waits. A URL
+    deleted before this ran can't take the click (foreign key), so it's dropped.
+    """
+    try:
+        record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)
+    except IntegrityError:
+        logger.info("Dropped click for URL %s: it no longer exists.", url_id)
+
+
+def track_click(url_id, ip_address, user_agent, referrer):
+    """Queue the click; if the broker is unreachable, record it right away.
+
+    Redis is an optimization: without it the redirect is slower but loses nothing.
+    """
+    try:
+        track_click_task.delay(url_id, ip_address, user_agent, referrer)
+    except (BrokerUnavailable, RedisError):
+        logger.warning(
+            "Task queue unavailable; recording click %s directly.", url_id, exc_info=True
+        )
+        record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)

@@ -5,6 +5,7 @@ from shortener.models import Click, ShortURL
 
 
 def record_click(url_id, ip_address, user_agent, referrer):
+    """Store one click and bump the URL's counter, in one transaction."""
     with transaction.atomic():
         Click.objects.create(
             url_id=url_id,
