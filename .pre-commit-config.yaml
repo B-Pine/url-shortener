@@ -37,3 +37,5 @@ repos:
           - dj-database-url
           - whitenoise
           - django-filter==26.2
+          - celery==5.7.0
+          - kombu==5.7.0

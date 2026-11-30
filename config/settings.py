@@ -92,6 +92,19 @@ CACHES = {
     }
 }
 
+# Celery: Redis database 1 is the task queue (database 0 is the cache, which
+# tests clear). Clicks are fire-and-forget, so no results are stored.
+CELERY_BROKER_URL = config("CELERY_BROKER_URL")
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# If Redis is unreachable, fail fast so the caller can fall back (no retry loop
+# inside .delay(), no long connection wait).
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 1}
+# Tests run tasks inline instead of needing a worker.
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = True
+
 AUTH_USER_MODEL = "accounts.User"
 
 LOGGING = {

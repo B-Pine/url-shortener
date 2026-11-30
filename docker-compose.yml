@@ -32,6 +32,19 @@ services:
       redis:
         condition: service_healthy
 
+  worker:
+    build: .
+    env_file: .env
+    # Skip the image's entrypoint: only web runs migrations, so two containers
+    # never race to migrate the same database.
+    entrypoint: []
+    command: ["celery", "-A", "config", "worker", "--loglevel=info", "--concurrency=2"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   pgdata:
   redisdata:
