@@ -96,17 +96,28 @@ CACHES = {
 
 AUTH_USER_MODEL = "accounts.User"
 
+LOG_FORMAT = config("LOG_FORMAT", default="json")  # "plain" for readable dev logs
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {
-        "console": {"class": "logging.StreamHandler"},
+    "formatters": {
+        "json": {"()": "config.log_format.JsonFormatter"},
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
     },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": LOG_FORMAT},
+    },
+    # Everything (our apps, Celery, security events) reaches the console via root.
+    "root": {"handlers": ["console"], "level": "INFO"},
     "loggers": {
-        "config.middleware": {"handlers": ["console"], "level": "INFO"},
+        # Replaces Django's default handler, which prints only when DEBUG=True:
+        # 500 tracebacks (django.request, ERROR) must be logged in production too.
+        "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
         "django.db.backends": {
             "handlers": ["console"],
             "level": config("DB_LOG_LEVEL", default="INFO"),
+            "propagate": False,
         },
     },
 }
@@ -168,6 +179,7 @@ CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 1}
 # Tests run tasks inline instead of needing a worker.
 CELERY_TASK_ALWAYS_EAGER = TESTING
 CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 
 # Beat (the scheduler) puts these tasks on the queue at the given times; the
 # worker runs them. Run exactly one Beat process, or every job runs twice.
