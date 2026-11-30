@@ -3,6 +3,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import dj_database_url
+from celery.schedules import crontab
 from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -92,18 +93,6 @@ CACHES = {
     }
 }
 
-# Celery: Redis database 1 is the task queue (database 0 is the cache, which
-# tests clear). Clicks are fire-and-forget, so no results are stored.
-CELERY_BROKER_URL = config("CELERY_BROKER_URL")
-CELERY_TASK_IGNORE_RESULT = True
-CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
-# If Redis is unreachable, fail fast so the caller can fall back (no retry loop
-# inside .delay(), no long connection wait).
-CELERY_TASK_PUBLISH_RETRY = False
-CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 1}
-# Tests run tasks inline instead of needing a worker.
-CELERY_TASK_ALWAYS_EAGER = TESTING
-CELERY_TASK_EAGER_PROPAGATES = True
 
 AUTH_USER_MODEL = "accounts.User"
 
@@ -164,6 +153,29 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MAILERS = {
     "default": {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
+    },
+}
+
+# Celery: Redis database 1 is the task queue (database 0 is the cache, which
+# tests clear). Clicks are fire-and-forget, so no results are stored.
+CELERY_BROKER_URL = config("CELERY_BROKER_URL")
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# If Redis is unreachable, fail fast so the caller can fall back (no retry loop
+# inside .delay(), no long connection wait).
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 1}
+# Tests run tasks inline instead of needing a worker.
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = True
+
+# Beat (the scheduler) puts these tasks on the queue at the given times; the
+# worker runs them. Run exactly one Beat process, or every job runs twice.
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_BEAT_SCHEDULE = {
+    "flush-expired-tokens": {
+        "task": "accounts.tasks.flush_expired_tokens_task",
+        "schedule": crontab(hour=3, minute=0),
     },
 }
 

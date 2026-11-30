@@ -45,6 +45,16 @@ services:
       redis:
         condition: service_healthy
 
+  beat:
+    build: .
+    env_file: .env
+    entrypoint: []
+    # The schedule's state file goes to /tmp: the image's /app isn't writable by appuser.
+    command: ["celery", "-A", "config", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
 volumes:
   pgdata:
   redisdata:
