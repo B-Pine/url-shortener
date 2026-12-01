@@ -24,6 +24,7 @@ env:
   DATABASE_URL: postgres://shortener:shortener@localhost:5432/shortener
   REDIS_URL: redis://localhost:6379/0
   CELERY_BROKER_URL: redis://localhost:6379/1
+  COVERAGE_MIN: "90"
 
 jobs:
   lint:
@@ -84,7 +85,7 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt coverage==7.18.0
 
       - name: Django system checks
         run: python manage.py check
@@ -95,8 +96,13 @@ jobs:
       - name: Apply migrations to a fresh database
         run: python manage.py migrate --noinput
 
-      - name: Run tests
-        run: python manage.py test
+      - name: Run tests with coverage
+        run: coverage run manage.py test
+
+      - name: Coverage report
+        run: |
+          coverage report --fail-under=${{ env.COVERAGE_MIN }}
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
 
       - name: Production security check
         env:

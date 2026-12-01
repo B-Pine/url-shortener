@@ -18,3 +18,17 @@ django_settings_module = "config.settings"
 [[tool.mypy.overrides]]
 module = ["celery.*", "kombu.*"]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["accounts", "shortener", "core", "config"]
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "config/asgi.py",
+    "config/wsgi.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
