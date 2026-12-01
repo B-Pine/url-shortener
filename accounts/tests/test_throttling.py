@@ -111,3 +111,20 @@ class RegisterThrottleTests(APITestCase):
         response = self.register("real", PASSWORD)
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class MalformedLoginTests(APITestCase):
+    """Bad input must be a clean 400, never a 500 from the throttles."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_missing_username_is_400(self):
+        response = self.client.post(reverse("auth-login"), {"password": "x"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_json_list_body_is_400(self):
+        response = self.client.post(reverse("auth-login"), ["not", "an", "object"], format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

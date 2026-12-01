@@ -105,3 +105,32 @@ class RedirectCacheTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], "https://example.com")
         self.assertIn("reading from the database", logs.output[0])
+
+    def test_already_expired_url_is_not_cached(self):
+        from shortener.services.redirect_cache import cache_redirect
+
+        self.url.expires_at = timezone.now() - timedelta(seconds=1)
+
+        cache_redirect("expired-code", self.url)
+
+        self.assertIsNone(cache.get("redirect:expired-code"))
+
+    def test_invalidating_nothing_does_nothing(self):
+        from shortener.services.redirect_cache import invalidate_redirects
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            invalidate_redirects(None, "")
+
+        self.assertEqual(callbacks, [])
+
+    def test_invalidation_survives_redis_failure(self):
+        failure = ConnectionInterrupted(connection=None)
+        with (
+            patch.object(cache, "delete_many", side_effect=failure),
+            self.assertLogs("shortener.services.redirect_cache", level="WARNING") as logs,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.url.original_url = "https://changed.example"
+            self.url.save()
+
+        self.assertIn("Could not invalidate", logs.output[0])
