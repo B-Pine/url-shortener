@@ -6,6 +6,9 @@ import dj_database_url
 from celery.schedules import crontab
 from decouple import Csv, config
 
+# true when running "manage.py test"
+TESTING = sys.argv[1:2] == ["test"]
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -73,9 +76,6 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 
-
-# true when running "manage.py test"
-TESTING = sys.argv[1:2] == ["test"]
 
 # Shared by every Gunicorn worker and Celery process (unlike the per-process
 # default LocMem cache), so throttle counts and cached redirects are the same
@@ -206,7 +206,14 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
     "DEFAULT_THROTTLE_RATES": {
+        "anon": "10000/min" if TESTING else "60/min",
+        "user": "10000/min" if TESTING else "120/min",
+        "redirect": "10000/min" if TESTING else "300/min",
         "login": "5/min",
         "login_username": "10/hour",
         "register": "10/hour",

@@ -1,4 +1,5 @@
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from accounts.throttles import LoginIPThrottle, LoginUsernameThrottle
@@ -16,7 +17,7 @@ class LoginView(TokenObtainPairView):
     to Redis in Module 8 makes the limit shared across processes.
     """
 
-    throttle_classes = LOGIN_THROTTLES
+    throttle_classes = [AnonRateThrottle, *LOGIN_THROTTLES]
 
     def post(self, request, *args, **kwargs):
         try:
