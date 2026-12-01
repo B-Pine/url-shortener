@@ -6,6 +6,8 @@ from django.conf import settings
 from django.http.request import split_domain_port
 from django.utils import timezone
 from django.utils.http import is_same_domain
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
@@ -38,6 +40,7 @@ class ShortURLSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["short_code", "click_count", "created_at", "archived_at"]
 
+    @extend_schema_field(OpenApiTypes.URI)
     def get_short_url(self, obj):
         code = obj.custom_alias or obj.short_code
         return self.context["request"].build_absolute_uri(f"/{code}/")

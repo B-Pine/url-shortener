@@ -1,6 +1,7 @@
 import sys
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import dj_database_url
 from celery.schedules import crontab
@@ -19,7 +20,27 @@ SECRET_KEY = config("SECRET_KEY")
 DEBUG = config("DEBUG", default=False, cast=bool)
 
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="localhost, 127.0.0.1", cast=Csv())
+NUM_PROXIES = config("NUM_PROXIES", default=0, cast=int)
 
+USE_TLS = config("USE_TLS", default=False, cast=bool)
+SECURE_SSL_REDIRECT = USE_TLS
+
+# Container healthchecks probe plain http://localhost inside the network.
+SECURE_REDIRECT_EXEMPT = [r"^health/?$"]
+SESSION_COOKIE_SECURE = USE_TLS
+CSRF_COOKIE_SECURE = USE_TLS
+
+# HSTS: browsers refuse plain HTTP to this host for a year once they've seen it.
+SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=31536000 if USE_TLS else 0, cast=int)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = USE_TLS
+
+if USE_TLS and NUM_PROXIES:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = config("CSRF_TRUSTED_ORIGINS", default="", cast=Csv())
+
+# HSTS preload means asking browsers to hard-code this domain as HTTPS-only,
+# which is very hard to undo; it's a deliberate per-domain decision, not a default.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
 
 # Application definition
 
@@ -76,6 +97,10 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+]
 if TESTING:
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
@@ -136,6 +161,7 @@ AUTH_PASSWORD_VALIDATORS = [
     },
     {
         "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 15},
     },
     {
         "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
@@ -164,12 +190,26 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
-    },
-}
+MAILERS: dict[str, dict[str, Any]]
+if DEBUG:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.console.EmailBackend",
+        },
+    }
+else:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": config("EMAIL_HOST", default="localhost"),
+                "port": config("EMAIL_PORT", default=587, cast=int),
+                "username": config("EMAIL_HOST_USER", default=""),
+                "password": config("EMAIL_HOST_PASSWORD", default=""),
+                "use_tls": config("EMAIL_USE_TLS", default=True, cast=bool),
+            },
+        }
+    }
 
 # Celery: Redis database 1 is the task queue (database 0 is the cache, which
 # tests clear). Clicks are fire-and-forget, so no results are stored.
@@ -224,7 +264,7 @@ REST_FRAMEWORK = {
     },
     # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
     # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.
-    "NUM_PROXIES": config("NUM_PROXIES", default=0, cast=int),
+    "NUM_PROXIES": NUM_PROXIES,
 }
 
 SIMPLE_JWT = {
