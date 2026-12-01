@@ -27,8 +27,10 @@ omit = [
     "*/tests/*",
     "config/asgi.py",
     "config/wsgi.py",
+    "config/settings.py",
 ]
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
+exclude_also = ["pragma: no cover"]

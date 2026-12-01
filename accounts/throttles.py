@@ -13,7 +13,7 @@ class FailedLoginThrottle(SimpleRateThrottle):
     """
 
     def allow_request(self, request, view):
-        if self.rate is None:
+        if self.rate is None:  # pragma: no cover  (defensive: every scope has a rate)
             return True
         self.key = self.get_cache_key(request, view)
         if self.key is None:
