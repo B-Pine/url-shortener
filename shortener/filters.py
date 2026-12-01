@@ -1,3 +1,4 @@
+import django_filters
 from django_filters import rest_framework as filters
 from rest_framework.filters import OrderingFilter
 
@@ -27,3 +28,12 @@ class StableOrderingFilter(OrderingFilter):
     def get_ordering(self, request, queryset, view):
         ordering = super().get_ordering(request, queryset, view)
         return [*ordering, "-id"] if ordering else ordering
+
+
+class ModerationURLFilter(django_filters.FilterSet):
+    owner = django_filters.CharFilter(field_name="owner__username", lookup_expr="iexact")
+    domain = django_filters.CharFilter(field_name="original_url", lookup_expr="icontains")
+
+    class Meta:
+        model = ShortURL
+        fields = ["is_active"]
