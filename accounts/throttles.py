@@ -1,6 +1,6 @@
-import hashlib
-
 from rest_framework.throttling import SimpleRateThrottle
+
+from config.security_logs import hash_username
 
 
 class FailedLoginThrottle(SimpleRateThrottle):
@@ -58,5 +58,5 @@ class LoginUsernameThrottle(FailedLoginThrottle):
         username = data.get("username")
         if not isinstance(username, str) or not username.strip():
             return None  # nothing to key on; the per-IP limit still applies
-        digest = hashlib.sha256(username.strip().lower().encode()).hexdigest()
+        digest = hash_username(username)
         return self.cache_format % {"scope": self.scope, "ident": digest}

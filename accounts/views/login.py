@@ -2,6 +2,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from accounts.throttles import LoginIPThrottle, LoginUsernameThrottle
+from config.security_logs import hash_username, log_security_event
 
 LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 
@@ -23,4 +24,11 @@ class LoginView(TokenObtainPairView):
         except AuthenticationFailed:
             for throttle_class in LOGIN_THROTTLES:
                 throttle_class().record_failure(request, self)
+            username = request.data.get("username") if hasattr(request.data, "get") else None
+            log_security_event(
+                "login_failed",
+                request,
+                status=401,
+                username_hash=hash_username(username) if isinstance(username, str) else None,
+            )
             raise
