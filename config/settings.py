@@ -76,6 +76,9 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 
+if TESTING:
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
 
 # Shared by every Gunicorn worker and Celery process (unlike the per-process
 # default LocMem cache), so throttle counts and cached redirects are the same
