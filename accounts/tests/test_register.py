@@ -42,7 +42,7 @@ class RegisterTests(APITestCase):
 
     def test_rejects_password_similar_to_username(self):
         response = self.register(
-            username="johnsmith", email="johnsmith@example.com", password="johnsmith1"
+            username="johnsmith", email="johnsmith@example.com", password="johnsmith123456"
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

@@ -98,6 +98,14 @@ jobs:
       - name: Run tests
         run: python manage.py test
 
+      - name: Production security check
+        env:
+          DEBUG: "False"
+          USE_TLS: "True"
+          # check --deploy rejects short keys; this value is only for the check.
+          SECRET_KEY: ci-deploy-check-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ
+        run: python manage.py check --deploy --fail-level WARNING
+
   docker:
     name: Build Docker image
     needs: [lint, test]
