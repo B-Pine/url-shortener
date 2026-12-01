@@ -3,8 +3,8 @@ import math
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.views.decorators.http import require_GET
 
-from config.client_ip import get_client_ip
-from config.security_logs import log_security_event
+from core.client_ip import get_client_ip
+from core.observability.security_logs import log_security_event
 from shortener.models import ShortURL
 from shortener.services.redirect_cache import cache_redirect, get_cached_redirect
 from shortener.tasks import track_click

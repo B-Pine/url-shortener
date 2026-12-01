@@ -7,7 +7,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from accounts.models import User
-from config.log_format import JsonFormatter
+from core.observability.log_format import JsonFormatter
 from shortener.services.short_urls import create_short_url
 
 PASSWORD = "S3cure-pass-123"
@@ -52,7 +52,7 @@ class RequestLogTests(TestCase):
             owner=User.objects.create_user(username="ana", email="ana@example.com"),
         )
 
-        with self.assertLogs("config.middleware", level="INFO") as logs:
+        with self.assertLogs("core.observability.middleware", level="INFO") as logs:
             self.client.get(reverse("redirect", args=[url.short_code]) + "?token=secret")
 
         record = logs.records[0]

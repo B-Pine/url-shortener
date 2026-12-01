@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
-from config.health import health_view
+from core.health import health_view
 from shortener.views import redirect_view
 
 urlpatterns = [

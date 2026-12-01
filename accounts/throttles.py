@@ -1,6 +1,6 @@
 from rest_framework.throttling import SimpleRateThrottle
 
-from config.security_logs import hash_username
+from core.observability.security_logs import hash_username
 
 
 class FailedLoginThrottle(SimpleRateThrottle):

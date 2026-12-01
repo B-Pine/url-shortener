@@ -1,7 +1,7 @@
 import logging
 import time
 
-from config.client_ip import get_client_ip
+from core.client_ip import get_client_ip
 
 logger = logging.getLogger(__name__)
 

@@ -6,7 +6,7 @@ from django.urls import reverse
 from django_redis.exceptions import ConnectionInterrupted
 from rest_framework.test import APITestCase
 
-from config.health import CHECKS
+from core.health import CHECKS
 
 
 def failing():
@@ -28,7 +28,7 @@ class HealthTests(TestCase):
     def test_redis_down_is_degraded_not_unavailable(self):
         with (
             patch.dict(CHECKS, {"redis": failing}),
-            self.assertLogs("config.health", level="WARNING"),
+            self.assertLogs("core.health", level="WARNING"),
         ):
             response = self.client.get(reverse("health"))
 
@@ -39,7 +39,7 @@ class HealthTests(TestCase):
     def test_database_down_is_503(self):
         with (
             patch.dict(CHECKS, {"database": failing}),
-            self.assertLogs("config.health", level="WARNING"),
+            self.assertLogs("core.health", level="WARNING"),
         ):
             response = self.client.get(reverse("health"))
 
@@ -52,7 +52,7 @@ class HealthTests(TestCase):
         self.assertIn("no-cache", response["Cache-Control"])
 
     def test_probes_are_not_in_the_request_log(self):
-        with self.assertNoLogs("config.middleware", level="INFO"):
+        with self.assertNoLogs("core.observability.middleware", level="INFO"):
             self.client.get("/health")
 
 
@@ -61,7 +61,7 @@ class RedisDownAPITests(APITestCase):
         failure = ConnectionInterrupted(connection=None)
         with (
             patch.object(cache, "get", side_effect=failure),
-            self.assertLogs("config.exceptions", level="ERROR"),
+            self.assertLogs("core.api.exceptions", level="ERROR"),
         ):
             response = self.client.post(
                 reverse("auth-login"), {"username": "ana", "password": "x"}, format="json"

@@ -3,7 +3,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from accounts.throttles import LoginIPThrottle, LoginUsernameThrottle
-from config.security_logs import hash_username, log_security_event
+from core.observability.security_logs import hash_username, log_security_event
 
 LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 

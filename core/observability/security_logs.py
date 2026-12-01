@@ -1,7 +1,7 @@
 import hashlib
 import logging
 
-from config.client_ip import get_client_ip
+from core.client_ip import get_client_ip
 
 security_logger = logging.getLogger("security")
 

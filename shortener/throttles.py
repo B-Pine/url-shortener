@@ -2,7 +2,7 @@ import logging
 
 from rest_framework.throttling import SimpleRateThrottle
 
-from config.dependencies import REDIS_ERRORS
+from core.dependencies import REDIS_ERRORS
 
 logger = logging.getLogger(__name__)
 

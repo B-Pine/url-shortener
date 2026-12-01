@@ -5,7 +5,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
-from config.dependencies import REDIS_ERRORS
+from core.dependencies import REDIS_ERRORS
 
 logger = logging.getLogger(__name__)
 

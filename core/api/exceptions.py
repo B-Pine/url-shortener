@@ -4,8 +4,8 @@ from rest_framework.exceptions import APIException, PermissionDenied, Throttled
 from rest_framework.views import exception_handler
 from rest_framework_simplejwt.exceptions import InvalidToken
 
-from config.dependencies import REDIS_ERRORS
-from config.security_logs import log_security_event
+from core.dependencies import REDIS_ERRORS
+from core.observability.security_logs import log_security_event
 
 logger = logging.getLogger(__name__)
 
