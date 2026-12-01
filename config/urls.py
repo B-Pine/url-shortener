@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from config.health import health_view
 from shortener.views import redirect_view
 
 urlpatterns = [
@@ -10,5 +11,7 @@ urlpatterns = [
     path("api/v1/", include("shortener.urls")),
     path("api/v1/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/v1/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+    path("health", health_view, name="health"),
+    path("health/", health_view),
     path("<str:short_code>/", redirect_view, name="redirect"),
 ]

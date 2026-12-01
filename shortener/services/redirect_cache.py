@@ -4,13 +4,12 @@ import math
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
-from django_redis.exceptions import ConnectionInterrupted
-from redis.exceptions import RedisError
+
+from config.dependencies import REDIS_ERRORS
 
 logger = logging.getLogger(__name__)
 
 REDIRECT_TTL = 300  # seconds; also the upper bound on how long a stale entry can live
-REDIS_ERRORS = (ConnectionInterrupted, RedisError)
 
 
 def _key(code):

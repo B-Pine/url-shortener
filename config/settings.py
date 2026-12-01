@@ -71,6 +71,7 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
     "DB_CONN_MAX_AGE", default=60, cast=int
 )  # keep the connection open for up to 60 s and reuse it
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
+DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 
 
 # true when running "manage.py test"
