@@ -1,4 +1,6 @@
+from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -40,6 +42,7 @@ class LoginIPThrottleTests(APITestCase):
                 response = login(self.client, f"student{i}", PASSWORD)
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 0})
     def test_spoofed_forwarded_for_header_does_not_reset_the_limit(self):
         for i in range(5):
             login(self.client, "nobody", "wrong", HTTP_X_FORWARDED_FOR=f"203.0.113.{i}")

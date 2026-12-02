@@ -50,6 +50,7 @@ class ClickClientIPTests(TestCase):
         self.client.get(reverse("redirect", args=[self.url.short_code]), **extra)
         return Click.objects.latest("clicked_at").ip_address
 
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 0})
     def test_forwarded_header_ignored_without_trusted_proxies(self):
         ip = self.visit(REMOTE_ADDR="198.51.100.1", HTTP_X_FORWARDED_FOR="203.0.113.7")
 

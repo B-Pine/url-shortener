@@ -27,25 +27,17 @@ class GeneralRateLimitTests(APITestCase):
 
     def test_anonymous_users_are_limited_by_ip(self):
         with patch.object(AnonRateThrottle, "rate", "3/min", create=True):
-            codes = [
-                self.client.post(
-                    reverse("auth-refresh"), {"refresh": "x"}, format="json"
-                ).status_code
-                for _ in range(4)
-            ]
+            codes = [self.client.get(reverse("schema")).status_code for _ in range(4)]
 
-        self.assertEqual(codes[:3], [401, 401, 401])
-        self.assertEqual(codes[3], 429)
+        self.assertEqual(codes, [200, 200, 200, 429])
 
     def test_anonymous_from_another_ip_has_its_own_limit(self):
         with patch.object(AnonRateThrottle, "rate", "1/min", create=True):
-            first = self.client.post(reverse("auth-refresh"), {"refresh": "x"}, format="json")
-            other_ip = self.client.post(
-                reverse("auth-refresh"), {"refresh": "x"}, format="json", REMOTE_ADDR="10.0.0.9"
-            )
+            first = self.client.get(reverse("schema"))
+            other_ip = self.client.get(reverse("schema"), REMOTE_ADDR="10.0.0.9")
 
-        self.assertEqual(first.status_code, 401)
-        self.assertEqual(other_ip.status_code, 401)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(other_ip.status_code, 200)
 
 
 class RedirectRateLimitTests(APITestCase):
