@@ -31,6 +31,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    volumes:
+      - ./geoip:/geoip:ro
     healthcheck:
       # python:slim has no curl; urlopen raises on 503, which fails the check.
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -44,6 +46,8 @@ services:
     env_file: .env
     entrypoint: []
     command: ["celery", "-A", "config", "worker", "--loglevel=info", "--concurrency=2"]
+    volumes:
+      - ./geoip:/geoip:ro
     depends_on:
       db:
         condition: service_healthy

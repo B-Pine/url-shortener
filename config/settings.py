@@ -284,3 +284,6 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Create short URLs and redirect to the original.",
     "VERSION": "1.0.0",
 }
+
+# GeoLite2 City database for click geolocation; empty = geolocation off.
+GEOIP_PATH = config("GEOIP_PATH", default="")
