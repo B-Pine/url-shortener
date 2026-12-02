@@ -309,7 +309,6 @@ Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or under
 - **Shared IPs** share the anonymous and failed-login limits, and an attacker can use up a victim's per-username attempts for up to an hour (temporary, never permanent).
 - **Rate-limit counting isn't atomic** (read, modify, write in the cache), so two simultaneous requests can both be counted as one: a tiny overshoot.
 - **Refresh tokens are stored in full** in `OutstandingToken`; someone with database read access could use them until they expire (1 day).
-- **Geolocation** isn't implemented yet, so country analytics show `"Unknown"`.
 
 ## Dependency Notes
 
@@ -349,6 +348,6 @@ The request log's `duration_ms` field is the server-side time. For the numbers i
 
 - **pre-commit:** file checks, Ruff (lint and format), mypy with Django and DRF stubs. The mypy hook loads Django's settings, so every package Django imports at startup must be in its `additional_dependencies`.
 - **Tests:** Django's test runner on PostgreSQL 16 and Redis 7. Celery tasks run inline in tests (eager mode), which is why one test imports Celery's Redis transport directly: eager mode never touches the broker. Cache keys get a `test` prefix, general rate limits are relaxed (the whole suite runs from one IP), and passwords use a fast hasher; the tests of each limit set their own rate.
-- **Coverage:** branch coverage, 99%. CI fails below the minimum, which only ever goes up. Settings are excluded (their environment branches can't all run in one process) and verified by the deploy check instead.
+- **Coverage:** branch coverage, 99%. CI fails below the minimum 96%, which only ever goes up. Settings are excluded (their environment branches can't all run in one process) and verified by the deploy check instead.
 - **CI** (GitHub Actions): pre-commit, `check`, `check --deploy --fail-level WARNING`, migrations check, tests with coverage (table in the run summary), and a Docker build.
 - **Before every push:** `git diff --name-only` (nothing unstaged that belongs to the change) and `git status --short` (nothing important untracked). Pre-commit and CI only see what's committed.

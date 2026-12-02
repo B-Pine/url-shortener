@@ -237,7 +237,7 @@ Every error has the same shape:
 
 ## Quality
 
-- **Tests:** about 164, run in CI on PostgreSQL 16 and Redis 7, with **99% coverage including branches**. CI fails if coverage drops.
+- **Tests:** 171, run in CI on PostgreSQL 16 and Redis 7, with **99% coverage including branches**. CI fails if coverage drops.
 - **Production check:** CI runs `manage.py check --deploy` and fails on any security warning.
 - **pre-commit:** Ruff (lint and format) and mypy (with Django and DRF stubs) before every commit.
 
@@ -246,7 +246,7 @@ Every error has the same shape:
 - [x] **Module 5:** Foundation, Docker, REST API, validation, Swagger
 - [x] **Module 6:** Data model (users, clicks, tags), migrations, custom managers, query optimization
 - [x] **Module 7:** JWT auth, ownership and tiers, Premium analytics, rate limiting, URL sanitizing
-- [x] **Module 8:** Redis caching, Celery write-behind clicks, Celery Beat cleanup, JSON logging, `/health`, production security settings, Admin moderation
+- [x] **Module 8:** Redis caching, Celery write-behind clicks, Celery Beat cleanup, click geolocation (GeoLite2), JSON logging, `/health`, production security settings, Admin moderation
 - [ ] **Module 9:** URL preview microservice, resilience patterns, CORS
 
 ## Attribution
