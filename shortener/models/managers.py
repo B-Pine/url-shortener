@@ -12,9 +12,6 @@ class ShortURLQuerySet(models.QuerySet):
     def expired_urls(self):
         return self.filter(expires_at__lte=timezone.now())
 
-    def popular_urls(self):
-        return self.order_by("-click_count", "-created_at")
-
     def with_relations(self):
         return self.select_related("owner").prefetch_related("tags")
 
