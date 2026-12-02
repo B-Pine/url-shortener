@@ -57,6 +57,8 @@ cd url-shortener
 cp .env.example .env
 ```
 
+Optional, for click geolocation: create a free [MaxMind](https://www.maxmind.com/en/geolite2/signup) account, download **GeoLite2 City**, and put `GeoLite2-City.mmdb` in the `geoip/` folder. The file is licensed by MaxMind and is never committed; without it, locations show as "Unknown". MaxMind publishes updates regularly, and its licence requires using new versions and deleting old copies within 30 days.
+
 Generate a secret key and paste it as `SECRET_KEY` in `.env` (wrap it in single quotes if it contains `$`):
 
 ```bash
@@ -246,3 +248,7 @@ Every error has the same shape:
 - [x] **Module 7:** JWT auth, ownership and tiers, Premium analytics, rate limiting, URL sanitizing
 - [x] **Module 8:** Redis caching, Celery write-behind clicks, Celery Beat cleanup, JSON logging, `/health`, production security settings, Admin moderation
 - [ ] **Module 9:** URL preview microservice, resilience patterns, CORS
+
+## Attribution
+
+This product includes GeoLite Data created by MaxMind, available from [https://www.maxmind.com](https://www.maxmind.com).

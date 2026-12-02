@@ -257,7 +257,7 @@ Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or under
 - **Whole calendar days** ending today, starting at local midnight, so the oldest bar isn't a partial day.
 - **Three queries** however many clicks: totals (conditional aggregation), the daily series (`TruncDate`, grouped in SQL), and the country breakdown.
 - **Eventually consistent** with the redirect: a click appears once the worker has stored it.
-- **Country is `"Unknown"`** until IP geolocation is added to the click task.
+- **Location comes from MaxMind GeoLite2,** looked up by the worker when it stores the click (the file is memory-mapped, so a lookup takes microseconds). Private and unknown addresses, and every click when no database is configured, show as `"Unknown"`.
 
 ## Rate Limits
 
