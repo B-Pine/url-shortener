@@ -116,7 +116,7 @@ CACHES = {
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
             # Fail fast instead of hanging a request when Redis is unreachable.
-            "SOCKET_CONNECTION_TIMEOUT": 1,
+            "SOCKET_CONNECT_TIMEOUT": 1,
             "SOCKET_TIMEOUT": 1,
         },
     }
