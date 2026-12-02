@@ -11,6 +11,14 @@ from shortener.services.clicks import record_click
 logger = logging.getLogger(__name__)
 
 
+def _store_click(url_id, ip_address, user_agent, referrer):
+    """Store a click; a URL deleted meanwhile can't take it (foreign key), so drop it."""
+    try:
+        record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)
+    except IntegrityError:
+        logger.info("Dropped click for URL %s: it no longer exists.", url_id)
+
+
 @shared_task(
     autoretry_for=(OperationalError,),
     retry_backoff=True,
@@ -21,17 +29,13 @@ logger = logging.getLogger(__name__)
 def track_click_task(url_id, ip_address, user_agent, referrer):
     """Write-behind: store a click outside the redirect request.
 
-    Database hiccups (OperationalError) are retried with growing waits. A URL
-    deleted before this ran can't take the click (foreign key), so it's dropped.
+    Database hiccups (OperationalError) are retried with growing waits.
     """
-    try:
-        record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)
-    except IntegrityError:
-        logger.info("Dropped click for URL %s: it no longer exists.", url_id)
+    _store_click(url_id, ip_address, user_agent, referrer)
 
 
 def track_click(url_id, ip_address, user_agent, referrer):
-    """Queue the click; if the broker is unreachable, record it right away.
+    """Queue the click; if the broker is unreachable, store it right away.
 
     Redis is an optimization: without it the redirect is slower but loses nothing.
     """
@@ -41,7 +45,7 @@ def track_click(url_id, ip_address, user_agent, referrer):
         logger.warning(
             "Task queue unavailable; recording click %s directly.", url_id, exc_info=True
         )
-        record_click(url_id, ip_address=ip_address, user_agent=user_agent, referrer=referrer)
+        _store_click(url_id, ip_address, user_agent, referrer)
 
 
 @shared_task

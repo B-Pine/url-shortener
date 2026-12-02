@@ -9,12 +9,12 @@ LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 
 
 class LoginView(TokenObtainPairView):
-    """SimpleJWT's login.
+    """SimpleJWT's login with three limits.
 
-    Slows down password guessing; failed and successful attempts both count.
-    Counts live in Django's cache: today the per-process memory cache, so
-    with several Gunicorn workers each keeps its own count. Moving the cache
-    to Redis in Module 8 makes the limit shared across processes.
+    The general anonymous limit (60/min per IP) counts every attempt. The
+    login limits count failed attempts only (5/min per IP, 10/hour per
+    username): the throttles check before the view runs, and a rejected
+    password is recorded here. Counts live in Redis, shared by every process.
     """
 
     throttle_classes = [AnonRateThrottle, *LOGIN_THROTTLES]

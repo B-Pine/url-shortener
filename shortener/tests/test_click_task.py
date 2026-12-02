@@ -7,7 +7,7 @@ from kombu.exceptions import OperationalError as BrokerUnavailable
 from accounts.models import User
 from shortener.models import Click
 from shortener.services.short_urls import create_short_url
-from shortener.tasks import track_click_task
+from shortener.tasks import track_click, track_click_task
 
 
 class ClickTaskTests(TestCase):
@@ -63,5 +63,22 @@ class DeletedURLClickTests(TransactionTestCase):
 
         with self.assertLogs("shortener.tasks", level="INFO"):
             track_click_task(url_id, "203.0.113.7", "Firefox", "")
+
+        self.assertFalse(Click.objects.exists())
+
+    def test_direct_fallback_drops_a_click_for_a_deleted_url(self):
+        owner = User.objects.create_user(username="ben", email="ben@example.com")
+        url = create_short_url("https://example.com", owner=owner)
+        url_id = url.pk
+        url.delete()
+
+        with (
+            patch(
+                "shortener.tasks.track_click_task.delay",
+                side_effect=BrokerUnavailable("Redis down"),
+            ),
+            self.assertLogs("shortener.tasks", level="INFO"),
+        ):
+            track_click(url_id, "203.0.113.7", "Firefox", "")
 
         self.assertFalse(Click.objects.exists())
