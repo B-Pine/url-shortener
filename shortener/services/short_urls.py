@@ -28,6 +28,11 @@ class ActiveURLLimitReached(PermissionDenied):
     default_code = "active_url_limit"
 
 
+class LinkDisabledByModerator(PermissionDenied):
+    default_detail = "This link was disabled by a moderator and can't be reactivated."
+    default_code = "disabled_by_moderator"
+
+
 def _alias_taken():
     return ValidationError({"custom_alias": ["This alias is already taken."]})
 
@@ -93,14 +98,21 @@ def create_short_url(
         raise ShortCodeUnavailable()
 
 
-def update_short_url(url, *, tags=None, **changes):
+def update_short_url(url, *, tags=None, by_moderator=False, **changes):
     """Apply changes, enforcing the Free cap if the URL becomes active again.
 
-    Saves only the changed columns, so a click recorded meanwhile isn't
-    overwritten by a stale click_count. The only unique column a clent
-    can change is custom_alias, so an IntegrityError here means another
-    request took the alias first.
+    A moderator's is_active decision is recorded in disabled_by_moderator, and
+    only a moderator can lift it: the owner's API refuses to reactivate such a
+    link. Saves only the changed columns, so a click recorded meanwhile isn't
+    overwritten by a stale click_count. The only unique column a client can
+    change is custom_alias, so an IntegrityError here means another request
+    took the alias first.
     """
+    if by_moderator and "is_active" in changes:
+        changes["disabled_by_moderator"] = not changes["is_active"]
+    elif url.disabled_by_moderator and changes.get("is_active"):
+        raise LinkDisabledByModerator()
+
     try:
         with transaction.atomic():
             was_live = _is_live(url)

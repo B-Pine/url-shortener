@@ -75,3 +75,45 @@ class URLModerationTests(APITestCase):
             self.client.put(self.detail(self.bad), {"is_active": False}, format="json").status_code,
             status.HTTP_405_METHOD_NOT_ALLOWED,
         )
+
+    def owner_patch(self, url, data):
+        self.client.force_authenticate(self.ana)
+        return self.client.patch(
+            reverse("shorturl-detail", args=[url.short_code]), data, format="json"
+        )
+
+    def test_owner_cannot_undo_a_moderator_block(self):
+        self.client.force_authenticate(self.admin)
+        self.client.patch(self.detail(self.bad), {"is_active": False}, format="json")
+
+        response = self.owner_patch(self.bad, {"is_active": True})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.bad.refresh_from_db()
+        self.assertFalse(self.bad.is_active)
+        self.assertTrue(self.bad.disabled_by_moderator)
+
+    def test_owner_can_still_edit_a_blocked_link_without_reactivating_it(self):
+        self.client.force_authenticate(self.admin)
+        self.client.patch(self.detail(self.bad), {"is_active": False}, format="json")
+
+        response = self.owner_patch(self.bad, {"tags": []})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_moderator_reactivation_lifts_the_block(self):
+        self.client.force_authenticate(self.admin)
+        self.client.patch(self.detail(self.bad), {"is_active": False}, format="json")
+        self.client.patch(self.detail(self.bad), {"is_active": True}, format="json")
+
+        self.bad.refresh_from_db()
+        self.assertFalse(self.bad.disabled_by_moderator)
+        self.assertEqual(self.owner_patch(self.bad, {"is_active": False}).status_code, 200)
+        self.assertEqual(self.owner_patch(self.bad, {"is_active": True}).status_code, 200)
+
+    def test_owner_pause_is_not_a_moderator_block(self):
+        self.owner_patch(self.good, {"is_active": False})
+
+        response = self.owner_patch(self.good, {"is_active": True})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)

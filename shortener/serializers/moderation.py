@@ -28,6 +28,6 @@ class ModerationURLSerializer(serializers.ModelSerializer):
         read_only_fields = [field for field in fields if field != "is_active"]
 
     def update(self, instance, validated_data):
-        # Same service as the owner's API: Free cap on reactivation, update_fields,
-        # and the save signal clears the cached redirect.
-        return update_short_url(instance, **validated_data)
+        # Same service as the owner's API, marked as a moderator decision: it sets
+        # or clears disabled_by_moderator, so the owner can't undo it.
+        return update_short_url(instance, by_moderator=True, **validated_data)
