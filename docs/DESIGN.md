@@ -1,6 +1,6 @@
 # Design Notes
 
-The reasoning behind the URL shortener: request flows, architecture decisions, data model, access rules, security, and known limitations. For setup and the API, see the [README](../README.md).
+The reasoning behind the URL shortener: request flows, architecture decisions, data model, access rules, performance, reliability, security, and known limitations. For setup and the API, see the [README](../README.md).
 
 ## Request Flows
 
@@ -13,7 +13,7 @@ sequenceDiagram
     participant DB as PostgreSQL
 
     Cl->>API: POST /auth/register/ {username, email, password}
-    API->>DB: validate password, store PBKDF2 hash (tier = free)
+    API->>DB: validate password, store Argon2 hash (tier = free)
     API-->>Cl: 201 Created
 
     Cl->>API: POST /auth/login/ {username, password}
@@ -34,49 +34,117 @@ sequenceDiagram
     API-->>Cl: 200 OK
 ```
 
+**How the token's signature is formed.** A JWT is `header.payload.signature`. The header and payload are JSON, base64url-encoded. The signature is `HMAC-SHA256(SIGNING_KEY, header + "." + payload)`, also base64url-encoded. Verifying means recomputing it with the same key and comparing in constant time; changing any character of the payload changes the signature. The token is **signed, not encrypted**: anyone can read the payload, so it holds only `user_id`, `exp`, `iat`, `jti`, and a hash of the password hash (for revocation), never the tier. HS256 uses one shared secret to sign and verify; RS256 would sign with a private key and let other services verify with the public key, which becomes relevant with separate services in Module 9.
+
 ### Redirect
 
-The redirect is a plain Django view (it returns a redirect, not JSON), so DRF's authentication and permissions never apply and it stays public. It accepts a short code or a custom alias, only follows URLs that are enabled and not expired, and records each click in one transaction.
+The redirect is a plain Django view (it returns a redirect, not JSON), so DRF's authentication and permissions never apply and it stays public.
 
 ```mermaid
 sequenceDiagram
     participant B as Browser
     participant V as redirect_view
+    participant R as Redis
     participant DB as PostgreSQL
+    participant W as Celery worker
 
     B->>V: GET /my-link/
-    V->>DB: active_urls().by_code('my-link') (short code or alias, one row)
-    alt unknown, inactive, or expired
-        V-->>B: 404 Not Found
-    else active
-        V->>DB: transaction: UPDATE click_count = click_count + 1, INSERT Click
-        V-->>B: 302 Found (Location: original URL)
+    V->>R: rate limit for this IP
+    alt over 300 per minute
+        V-->>B: 429 Too Many Requests (no click recorded)
     end
+    V->>R: GET redirect:my-link
+    alt cache miss
+        V->>DB: active_urls().by_code('my-link')
+        alt unknown, inactive, or expired
+            V-->>B: 404 Not Found
+        end
+        V->>R: SET redirect:my-link (TTL ≤ 5 min, never past expiry)
+    end
+    V->>R: queue track_click_task(url_id, ip, user agent, referrer)
+    V-->>B: 302 Found (Location: original URL)
+    R->>W: task
+    W->>DB: INSERT Click, then UPDATE click_count
 ```
 
 ## Architecture Decisions
 
 ### Data layer
 
-- **`is_premium` is derived from `tier`.** Storing both as separate columns could let them disagree (a Free user with `is_premium=True`). `tier` is the single source of truth and `is_premium` is a property computed from it. The Admin tier counts as Premium.
-- **`click_count` is a deliberate cache.** The `Click` table is the source of truth; `click_count` duplicates its count so URLs can be sorted by popularity without counting rows. It is updated in one place only, atomically, together with the `Click` insert. Analytics count `Click` rows, not the cache.
+- **`is_premium` is derived from `tier`.** Storing both could let them disagree. `tier` is the single source of truth; the Admin tier counts as Premium.
+- **`click_count` is a deliberate cache.** The `Click` table is the source of truth; `click_count` lets URLs be sorted by popularity without counting rows. One writer (`record_click`), in the same transaction as the `Click` insert. Analytics count `Click` rows, not the cache.
 - **Repository layer as named QuerySet methods.** Query logic lives in custom QuerySets exposed through managers, not in views or services:
-  - `ShortURLQuerySet`: `for_owner()`, `active_urls()`, `expired_urls()`, `popular_urls()`, `with_relations()`, `matching_code()`, `by_code()`
+  - `ShortURLQuerySet`: `for_owner()`, `active_urls()`, `expired_urls()`, `popular_urls()`, `with_relations()`, `matching_code()`, `by_code()`, `archivable()`
   - `ClickQuerySet`: `since()`, `totals()`, `daily_counts()`, `by_country()`
 
-  Services call these by name (what they want), and the QuerySet knows how. They stay QuerySets rather than being wrapped in separate repository classes, because DRF's filtering, ordering, and pagination need a QuerySet to chain onto. They chain anywhere: `ShortURL.objects.for_owner(user).active_urls()`, `url.clicks.since(start).by_country()`.
-- **Updates save only the changed columns** (`save(update_fields=...)`). A full `save()` writes every column, including a `click_count` read before a concurrent click, which would lose that click (a lost update).
-- **Migrations run at container start, not at build time.** The database doesn't exist during `docker build`, and an image must not be tied to one database. The entrypoint stops on a failed migration (`set -e`) instead of serving a mismatched schema.
+  They stay QuerySets rather than being wrapped in repository classes, because DRF's filtering, ordering, and pagination need a QuerySet to chain onto. Reads live there; writes stay in services, where they belong to a transaction and a business rule. A separate repository class would earn its place when one lookup spans several stores; the Redis cache is kept out of the QuerySet for that reason, in `services/redirect_cache.py`.
+- **Updates save only the changed columns** (`save(update_fields=...)`), so a concurrent click is never overwritten by a stale `click_count` (lost update).
+- **Migrations run at container start, not at build time.** The database doesn't exist during `docker build`. Only `web` migrates: the worker and Beat skip the entrypoint, so two containers never race to migrate.
 
 ### API
 
-- **Ownership enforced in one place.** The ViewSet's `get_queryset()` starts from `for_owner(request.user)`, which protects list, retrieve, update, and delete at once. Another user's short code returns `404`, not `403`, so the API doesn't reveal that the link exists.
-- **Short code is the permanent identity, the alias a nickname.** Every URL gets a generated short code, even with a custom alias. The alias can be changed or removed without breaking the code. Redirect, URL API, and analytics all accept either one.
-- **Lookups always resolve to one URL.** Codes and aliases share one namespace, checked before insert. If a race ever let a short code and an alias collide, `by_code()` returns the short code's URL instead of failing with `MultipleObjectsReturned`. A database-level guarantee would need a separate table for all paths; the race needs a generated 7-character code to equal an alias created at the same instant (about 1 in 3.5 trillion per pair).
-- **DELETE removes, PATCH deactivates.** The brief allows either; both are offered. `PATCH {"is_active": false}` is the reversible option: the link stops redirecting, its click history is kept, and it no longer counts toward the Free limit. `DELETE` is for when the owner wants it gone: the URL and its clicks are removed (`on_delete=CASCADE`). Click rows hold IP addresses, which are personal data, so a real delete honours a request to erase them, and it frees the alias for reuse. A soft delete would need every query to filter out deleted rows, plus a rule for whether deleted aliases stay reserved.
-- **Pagination chosen per data shape.** A user's URL list is small, so it uses page numbers with a capped page size.
-- **Deterministic ordering.** Every ordering gets `-id` appended as a tie-breaker, so pages never repeat or skip rows when sorted by a non-unique field such as `click_count`.
-- **Standardized errors.** Every API error uses the same shape: `{"status_code", "message", "errors"}`.
+- **Ownership enforced in one place.** `get_queryset()` starts from `for_owner(request.user)`, protecting list, retrieve, update, and delete at once. Another user's code returns `404`, not `403`, so existence isn't revealed.
+- **Short code is the permanent identity, the alias a nickname.** Every URL gets a generated code, even with an alias; the alias can change without breaking the code. Redirect, URL API, and analytics accept either.
+- **Lookups always resolve to one URL.** Codes and aliases share one namespace, checked before insert. If a race ever let them collide, `by_code()` returns the short code's URL rather than failing with `MultipleObjectsReturned`.
+- **DELETE removes, PATCH deactivates.** `PATCH {"is_active": false}` is reversible and keeps click history; `DELETE` removes the URL and its clicks (click rows hold IP addresses, which are personal data) and frees the alias.
+- **Deterministic ordering and one error shape** (`{"status_code", "message", "errors"}`) across the API.
+
+### Caching (cache-aside)
+
+- **What is cached:** the lookup data, `{"url_id", "original_url"}`, under `redirect:<code>` (one entry per code or alias visited). Not the response: Django's `cache_page` would skip the view, and no click would be recorded.
+- **Lifetime:** at most 5 minutes, and never past the URL's `expires_at`, so an expired URL can never be served from the cache. An already-expired URL isn't cached at all.
+- **Invalidation:** Django `post_save` / `post_delete` signals delete the entries for the short code, the current alias, and the alias the URL was loaded with (`ShortURL.from_db` remembers it), so renaming an alias clears the old one. Signals cover the API, moderation, and the Django admin. Deletion waits for the transaction to commit (`on_commit`): a rolled-back change leaves a still-correct entry.
+- **Not cached:** "not found". Scanners try a different code each time, so it wouldn't help, and it would delay newly created links.
+- **Known race:** a request that missed the cache can write the old value just after an update cleared it. The 5-minute lifetime bounds how long that stale entry can live.
+
+### Write-behind click tracking
+
+- **The redirect never writes the click.** It queues `track_click_task(url_id, ip_address, user_agent, referrer)` in Redis (database 1) and answers. A Celery worker stores the `Click` and increments `click_count`. Only plain values go into the task; a model object can't be serialised to the queue and would be stale by then.
+- **Eventual consistency:** `click_count` and analytics update a moment after the redirect, not during it.
+- **Retries:** database errors (`OperationalError`) are retried with exponential backoff and jitter, up to 5 times. A click for a URL deleted before the worker ran fails its foreign key and is dropped with a log line.
+- **At most once:** a task is acknowledged when the worker receives it (Celery's default). A worker crash mid-task loses that click, but a click is never counted twice; for analytics, rare loss is better than inflated numbers.
+- **Row lock kept short:** the worker inserts the click first and updates the counter last, because the update locks the URL's row until commit.
+- **Queue survives restarts:** Redis runs with an append-only file on a volume, and the cache (database 0) is kept separate from the queue (database 1), so clearing the cache never deletes queued clicks.
+
+### Scheduled jobs (Celery Beat)
+
+| Job | When | What |
+|---|---|---|
+| `archive_expired_urls_task` | 02:30 daily | Sets `archived_at` and `is_active=False` on URLs expired **more than 5 days** ago |
+| `flush_expired_tokens_task` | 03:00 daily | Runs SimpleJWT's `flushexpiredtokens` (every login adds a row to `OutstandingToken`) |
+
+- **"Archive" means mark, not move or delete.** Expired URLs already stop redirecting and stop counting toward the Free limit. Marking keeps the click history (Premium analytics), is reversible, and tells "archived by the system" apart from "paused by the owner", which `is_active` alone can't. Moving rows to an archive table would orphan or move their clicks; deleting would lose data.
+- **5-day grace period:** owners can still extend a link that expired by accident. Reactivating an archived URL clears `archived_at` (the Free limit still applies).
+- **One bulk `UPDATE`,** safe to run repeatedly (idempotent). It sends no save signals, which is fine: cached redirects never outlive a URL's expiry.
+- **Exactly one Beat process,** or every job runs twice. Its schedule state file is in `/tmp` because `/app` isn't writable by the container's user.
+
+### Behaviour when Redis is down
+
+Redis is an optimisation for the redirect and a requirement for the API's rate limits.
+
+| Feature | Without Redis | Why |
+|---|---|---|
+| Redirect lookup | Reads Postgres (logged `WARNING`) | Fail open: the cache is only an optimisation |
+| Click recording | Written directly in the request (logged `WARNING`) | No click is lost; the redirect is slower |
+| Redirect rate limit | Visit allowed (logged `WARNING`) | The redirect must stay up |
+| API rate limits | `503 Service Unavailable` (logged `ERROR`) | Fail closed: login must never run without its limits |
+| `/health` | `200` `"degraded"` | Redirects still work; `503` would pull every container (they share one Redis) out of traffic |
+
+Redis calls time out after 1 second, so an unresponsive Redis fails fast instead of hanging requests. A missing dependency (for example a module not installed) is not treated as an outage and still fails loudly.
+
+### Logging and monitoring
+
+- **JSON logs:** one JSON object per line (`time` in UTC, `level`, `logger`, `message`, plus fields), so log tools can filter on fields instead of searching text. `LOG_FORMAT=plain` gives readable development logs.
+- **Every logger reaches the console,** including Django's own: its default handler prints only when `DEBUG=True`, which would have hidden 500 tracebacks in production. Celery uses the same configuration.
+- **Request log:** method, path, status, `duration_ms`, client IP. Never the query string, headers, or body, which can carry tokens or passwords. `/health` is not logged.
+- **Security events** on the `security` logger (`WARNING`): `login_failed` (with a SHA-256 hash of the lowercased username, not the username), `invalid_token`, `permission_denied`, `rate_limited`, and the moderation audit events `url_moderated` and `user_tier_changed`. Each has the client IP, method, path, and user id.
+- **Health check:** `GET /health` runs `SELECT 1` and a Redis `PING`. It's a readiness-style check: Compose uses it to mark the container healthy or unhealthy (it doesn't restart it). On Kubernetes, liveness would need a separate check without dependencies, since restarting the app can't fix Postgres.
+
+### Database connections
+
+- **Connections are kept open between requests** (`CONN_MAX_AGE=60`, with `CONN_HEALTH_CHECKS` to replace dead ones). Opening a new connection cost about 50 ms per request.
+- **Connection budget:** each Gunicorn thread and each Celery process holds one. Development: 1 worker × 4 threads + 2 Celery processes = 6. Production: `WEB_CONCURRENCY` × 4 + 2. All must stay under Postgres's server-wide `max_connections` (100 by default).
+- **Postgres connect timeout** of 5 seconds, so `/health` answers `503` instead of hanging when the database host stops responding.
 
 ## Data Model
 
@@ -89,9 +157,9 @@ erDiagram
 
     USER {
         bigint id PK
-        varchar username UK
+        varchar username UK "unique ignoring case at sign-up"
         varchar email UK "required"
-        varchar password "hashed"
+        varchar password "Argon2 hash"
         varchar tier "free | premium | admin, default free"
         bool is_staff
         bool is_superuser
@@ -105,6 +173,7 @@ erDiagram
         bigint owner_id FK "required, on delete CASCADE"
         bool is_active "default true"
         datetime expires_at "nullable, null = never expires"
+        datetime archived_at "nullable, set by the nightly job"
         varchar title "blank allowed"
         text description "blank allowed"
         varchar favicon "URL, blank allowed"
@@ -132,168 +201,154 @@ erDiagram
     }
 ```
 
-`SHORTURL_TAGS` is the join table Django creates automatically for the `ShortURL.tags` many-to-many field; it has no model of its own. SimpleJWT's blacklist app adds two tables of its own (`OutstandingToken`, `BlacklistedToken`) through its own migrations.
+`SHORTURL_TAGS` is the join table Django creates for the `ShortURL.tags` many-to-many field. SimpleJWT's blacklist app adds `OutstandingToken` and `BlacklistedToken` through its own migrations.
 
 ### Field decisions
 
 | Field | Definition | Why |
 |---|---|---|
-| `User.email` | `EmailField(unique=True)` | Redeclared to make it required and unique; `AbstractUser` defines it as optional |
+| `User.email` | `EmailField(unique=True)` | Required and unique; `AbstractUser` defines it as optional |
 | `User.is_premium` | Property, not a column | Derived from `tier` to avoid two sources of truth |
-| `ShortURL.short_code` | `unique=True` | The unique constraint creates an index automatically, so a separate `db_index` would be redundant |
-| `ShortURL.custom_alias` | `null=True, blank=True, unique=True` | Empty aliases are stored as `NULL`, because Postgres treats NULLs as distinct; empty strings would collide on the unique constraint |
-| `ShortURL.owner` | `ForeignKey(..., on_delete=CASCADE, related_name="urls")` | Every URL belongs to a user; deleting a user deletes their URLs; `user.urls` gives the reverse access |
-| `ShortURL.expires_at` | `null=True` | `NULL` naturally means "never expires," with no magic far-future date |
-| `ShortURL.created_at` | `auto_now_add=True, db_index=True` | Default sort key for lists, so it is indexed |
-| `ShortURL.click_count` | No index | It changes on every click; an index would slow the hottest write and rule out Postgres's cheaper HOT updates. List queries are already narrowed by the `owner_id` index |
-| `Click.url` | `ForeignKey(..., on_delete=CASCADE, related_name="clicks")` | Clicks are meaningless without their URL; `url.clicks` gives the reverse access |
-| `Click.ip_address` | `GenericIPAddressField(null=True)` | Stored as Postgres `inet`; an empty or invalid IP is stored as `NULL` |
+| `ShortURL.short_code` | `unique=True` | The unique constraint already creates an index |
+| `ShortURL.custom_alias` | `null=True, blank=True, unique=True` | Empty aliases stored as `NULL`, because Postgres treats NULLs as distinct |
+| `ShortURL.owner` | `ForeignKey(..., on_delete=CASCADE, related_name="urls")` | Every URL belongs to a user |
+| `ShortURL.expires_at` | `null=True` | `NULL` means "never expires" |
+| `ShortURL.archived_at` | `null=True`, no index | Only the nightly job filters on it |
+| `ShortURL.created_at` | `auto_now_add=True, db_index=True` | Default sort key for lists |
+| `ShortURL.click_count` | No index | Changes on every click; an index would slow the hottest write and rule out Postgres's cheaper HOT updates |
+| `Click.url` | `ForeignKey(..., on_delete=CASCADE, related_name="clicks")` | Clicks are meaningless without their URL |
+| `Click.ip_address` | `GenericIPAddressField(null=True)` | Postgres `inet`; an empty or invalid IP is stored as `NULL` |
 
 ## Tiers and Permissions
 
-| Feature | Free | Premium (and Admin tier) |
-|---|---|---|
-| Active URLs | Max 10 | Unlimited |
-| Custom aliases | Not allowed (`403`) | Allowed |
-| Analytics endpoint | Not allowed (`403`) | Full access |
-| Edit or delete other users' URLs | Never | Never |
+| Feature | Free | Premium | Admin |
+|---|---|---|---|
+| Active URLs | Max 10 | Unlimited | Unlimited |
+| Custom aliases | `403` | Allowed | Allowed |
+| Analytics | `403` | Allowed | Allowed |
+| Moderation endpoints | `403` | `403` | Allowed |
+| Edit or delete other users' URLs through the owner API | Never | Never | Never |
 
-- **"Active" means enabled and not expired**, the same definition as `active_urls()`. The Free limit is checked whenever a URL becomes active: on create, on re-enabling a paused URL, and on extending an expired URL's `expires_at`. Creating a URL with `"is_active": false` doesn't use a slot.
-- **The limit holds under parallel requests.** Two requests at 9 active URLs could both count 9 and both insert (write skew). The service locks the user's row with `select_for_update()` before counting, so the second request waits for the first to commit, then counts 10.
-- **Ownership is enforced twice:** the owner-scoped queryset (non-owners get `404`), and the `IsOwnerOrReadOnly` permission as a second safety net if a queryset is ever widened.
-- **`IsPremium` is checked before the URL is looked up**, so a Free user gets `403` without learning whether a short code exists.
-- **Downgrades:** a user who loses Premium keeps their existing aliases working; only setting a new alias requires Premium.
-- **Sign-up is always Free.** `tier` is read-only in the registration serializer, and upgrades happen in the admin.
-- **The tier is never put in the token.** The user is loaded from the database on each request, so an upgrade or downgrade applies immediately.
+- **"Active" means enabled and not expired.** The Free limit is checked whenever a URL becomes active: on create, on re-enabling, and on extending an expired URL.
+- **The limit holds under parallel requests.** The service locks the user's row (`select_for_update()`) before counting, so two requests at 9 can't both insert (write skew).
+- **Ownership is enforced twice:** the owner-scoped queryset, and `IsOwnerOrReadOnly` as a second safety net.
+- **`IsPremium` and `IsAdminTier` are checked before any lookup,** so a `403` never reveals whether a code exists.
+- **Sign-up is always Free** (`tier` is read-only), and the tier is never in the token, so changes apply on the next request.
+- **Downgrades keep existing URLs and aliases;** the Free limit applies when a URL next becomes active.
+
+### Admin tier: moderation
+
+The Admin tier is the API's moderation role. It's separate from Django's `is_staff` (admin site access) and `is_superuser` (all permissions): least privilege.
+
+- **URLs:** see every user's URLs, filter by owner or domain (`?domain=evil.example`), and switch a URL off or on. Only `is_active` is writable, so a moderator can't change where a link points. There's no delete: deactivating is reversible.
+- **Users:** list users and move them between Free and Premium.
+- **No privilege escalation:** the Admin tier can't be assigned through the API, and Admin accounts (including the moderator's own) can't be changed there. Admins are created in the Django admin by a superuser, so one stolen admin token can't create more admins.
+- **Audit trail:** every moderation action is logged as a security event with who, the target, and the before and after values.
+- Moderation reuses the owner's update service, so the Free limit and cache invalidation apply to it too.
 
 ### Custom aliases
 
-Premium users can set `custom_alias` on create or update: 3 to 30 letters, digits, hyphens, or underscores. Aliases and generated codes share one namespace (both live at `/<code>/`):
-
-- An alias can't equal any existing alias or short code.
-- Generated codes skip existing aliases.
-- If two requests claim the same alias at the same instant, the database's unique constraint catches the second, and it gets `400` instead of a retry. A new code fixes a code collision; nothing fixes a taken alias.
-- Reserved words (`admin`, `api`, `static`, `health`, `docs`, in any case) are rejected, because those paths are matched before the redirect.
+Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or underscores. Aliases and generated codes share `/<code>/`, so an alias can't equal an existing alias or short code, and generated codes skip existing aliases. A race on the same alias is caught by the database's unique constraint and answered with `400`. Reserved words (`admin`, `api`, `static`, `health`, `docs`, in any case) are rejected because those paths are matched before the redirect.
 
 ## Analytics
 
-`GET /api/v1/analytics/{code}/?days=7`, for Premium owners:
+`GET /api/v1/analytics/{code}/?days=7`, for Premium owners, returns `total_clicks` (all-time), `clicks_in_period`, a `daily` series with every day present (`0` for days without clicks), and `by_country`.
 
-```json
-{
-  "short_code": "aZ3kP9q",
-  "days": 7,
-  "total_clicks": 42,
-  "clicks_in_period": 9,
-  "daily": [
-    {"date": "2026-11-18", "clicks": 0},
-    {"date": "2026-11-19", "clicks": 3},
-    {"date": "2026-11-20", "clicks": 0},
-    {"date": "2026-11-21", "clicks": 1},
-    {"date": "2026-11-22", "clicks": 0},
-    {"date": "2026-11-23", "clicks": 2},
-    {"date": "2026-11-24", "clicks": 3}
-  ],
-  "by_country": [{"country": "Unknown", "clicks": 9}]
-}
-```
-
-- **`days`** is 1 to 365, default 30. The window is whole calendar days ending today, starting at local midnight, so the oldest bar isn't a partial day.
-- **Days without clicks appear with `0`**, so the series can be charted directly.
-- **`total_clicks`** is all-time; `clicks_in_period` and `by_country` cover the window.
-- **Three queries, however many clicks:** totals (conditional aggregation), the daily series (grouped in SQL with `TruncDate`), and the country breakdown.
-- **Country is `"Unknown"`** until IP geolocation is added. That's planned for Module 8's background click task, so the redirect never waits on a lookup.
+- **Whole calendar days** ending today, starting at local midnight, so the oldest bar isn't a partial day.
+- **Three queries** however many clicks: totals (conditional aggregation), the daily series (`TruncDate`, grouped in SQL), and the country breakdown.
+- **Eventually consistent** with the redirect: a click appears once the worker has stored it.
+- **Country is `"Unknown"`** until IP geolocation is added to the click task.
 
 ## Rate Limits
 
-| Endpoint | Limit | Counted per |
-|---|---|---|
-| `POST /auth/login/` | 5 failed attempts per minute | Client IP |
-| `POST /auth/login/` | 10 failed attempts per hour | Username (from any IP) |
-| `POST /auth/register/` | 10 attempts per hour | Client IP |
-| `POST /auth/password/change/` | 5 attempts per hour | User |
+| Who / what | Limit | Counted per | Throttle |
+|---|---|---|---|
+| Anonymous API requests | 60 per minute | Client IP | DRF `AnonRateThrottle` (global) |
+| Logged-in API requests | 120 per minute | User id | DRF `UserRateThrottle` (global) |
+| Redirect | 300 per minute | Client IP | `RedirectRateThrottle` |
+| Login | 5 **failed** attempts per minute | Client IP | `LoginIPThrottle` |
+| Login | 10 **failed** attempts per hour | Username, from any IP | `LoginUsernameThrottle` |
+| Register | 10 attempts per hour | Client IP | scoped |
+| Password change | 5 attempts per hour | User id | scoped |
 
-Exceeding a limit returns `429 Too Many Requests` with a `Retry-After` header.
-
-- **Login limits count failed attempts only.** Guessing a password is a series of failures, while people who type their password correctly aren't attacking anything. DRF's throttles normally record every request they allow; here the throttles only check, and `LoginView` records an attempt after a rejected password. So many users behind one IP (a campus, an office) can all log in.
-- **The per-IP limit** slows down guessing from one machine. **The per-username limit** stops guessing spread across many IPs; the username is lowercased, so changing the case doesn't buy extra attempts.
-- **The client IP is the connecting address.** `X-Forwarded-For` is ignored unless `NUM_PROXIES` is set, because clients can write any value into that header and would otherwise get a fresh limit with every request. Click tracking reads the IP with the same rules (`config/client_ip.py` reuses DRF's logic), so the two can never disagree.
-- **The register limit** stops scripts from multiplying the Free quota by creating many accounts.
-- **The password-change limit** stops someone holding a stolen access token from guessing the current password.
+- **How anonymous users are limited:** they have no user id, so the key is the **client IP**. With `NUM_PROXIES=0` it's the connecting address and `X-Forwarded-For` is ignored (clients can forge it); behind N proxies you control, it's the address your proxy recorded. Logged-in users are counted by user id, so changing network doesn't reset their limit and users behind one NAT don't share it.
+- **Every endpoint has a limit,** not only `POST`s. A view's own throttle list replaces the global one, so login keeps the anonymous limit explicitly (it counts only failures otherwise).
+- **Login counts failed attempts only,** so many people behind one IP can log in correctly; the per-username limit stops guessing spread across many IPs.
+- **The redirect limit is the highest** (a link shared across a campus means many genuine clicks from one IP); throttled visits record no click, so it also stops click inflation.
+- **Register** stops scripts from multiplying the Free quota with throwaway accounts. **Password change** stops a stolen access token from being used to guess the current password.
+- **Counts live in Redis,** shared by every process and container.
+- **Algorithm:** a sliding window log (a list of timestamps per key, counting those inside the window): exact, with no burst at window boundaries.
 
 ## Security Decisions
 
-- **JWT is listed before session authentication**, so unauthenticated requests get `401` with `WWW-Authenticate: Bearer`. DRF takes that header from the first authentication class; session authentication has none, which would turn the response into a `403`. Session authentication stays for the admin and is CSRF-protected.
-- **Basic authentication was removed.** It sent the password with every request, and Django re-ran the deliberately slow PBKDF2 hash on each one. A JWT is checked with a fast signature verification.
-- **Short access tokens, fixed refresh tokens, no rotation.** Access tokens can't be revoked without server-side state, so they live 5 minutes. Refresh tokens are **not** rotated on use: SimpleJWT gives each rotated token a fresh expiry and has no reuse detection, so a thief who refreshes first could keep a stolen session alive indefinitely. A fixed refresh token dies after 1 day at the latest.
-- **Logout** blacklists the refresh token. The access token expires on its own within 5 minutes.
-- **Password change signs the user out everywhere.** It requires the current password, so a stolen access token alone can't lock the owner out. All the user's refresh tokens are blacklisted in the same transaction as the change, and existing access tokens stop working because each carries a hash of the password it was issued under (`CHECK_REVOKE_TOKEN`).
-- **Registration** runs Django's password validators (minimum length, common passwords, all-numeric, similarity to the username and email), and rejects an email or username already in use, ignoring case, so `Alice` and `alice` can't both exist.
-- **URL inputs are sanitized.**
-  - Only `http` and `https`.
-  - No control characters.
-  - No embedded credentials: `https://paypal.com@evil.example` really points to `evil.example`, a common phishing trick.
-  - No links back to this service: any host in `ALLOWED_HOSTS` (including subdomain patterns), or a loopback address such as `127.0.0.1` or `[::1]`.
-- **Passwords** are stored with Django's PBKDF2 hashing.
+- **JWT before session authentication,** so unauthenticated requests get `401` with `WWW-Authenticate: Bearer`. Session authentication stays for the Django admin and is CSRF-protected. Basic authentication was removed (password on every request, slow hash every time).
+- **Short access tokens, fixed refresh tokens, no rotation.** Access tokens can't be revoked statelessly, so they live 5 minutes. Refresh tokens aren't rotated: SimpleJWT gives a rotated token a fresh expiry and has no reuse detection, so a thief who refreshes first could keep a session alive indefinitely. A fixed refresh token dies after 1 day at the latest.
+- **Logout** blacklists the refresh token. **Password change** requires the current password, blacklists all the user's refresh tokens in the same transaction, and invalidates access tokens through the password-hash claim (`CHECK_REVOKE_TOKEN`).
+- **Passwords:** Argon2 (memory-hard, far more costly to crack on GPUs than PBKDF2); existing PBKDF2 hashes upgrade automatically at the next login. Minimum 15 characters (NIST SP 800-63B-4 for single-factor passwords), plus Django's similarity, common-password, and numeric checks. Usernames and emails are unique ignoring case.
+- **Production settings (`USE_TLS=True`):** HTTPS redirect (`/health` exempt for the container probe), HSTS for one year, secure session and CSRF cookies. The proxy's `X-Forwarded-Proto` is trusted only when `NUM_PROXIES` is set, the same rule as client IPs. HSTS preload is a deliberate per-domain decision, so its check is silenced with that reason. CI runs `manage.py check --deploy` and fails on any warning.
+- **Email:** printed to the console in development; SMTP from environment variables in production (Django 6.1 refuses development backends in its deploy check).
+- **URL inputs are sanitised:** only `http`/`https`; no control characters; no embedded credentials (`https://paypal.com@evil.example` really points to `evil.example`); no links back to this service (any `ALLOWED_HOSTS` pattern or a loopback address).
+- **No secrets in logs** (see Logging), and **every Redis failure in the API** becomes a clean `503` rather than a `500` with internal details.
+
+### Common vulnerabilities and where they're handled
+
+| Vulnerability (OWASP) | Handled by |
+|---|---|
+| Broken access control: IDOR (reading others' objects) | Owner-scoped querysets (`404`) + `IsOwnerOrReadOnly` |
+| Broken access control: privilege escalation | `tier` read-only at sign-up; moderation can't assign or change Admin |
+| Broken access control: mass assignment | Explicit serializer fields; read-only `tier`, `owner`, moderation fields |
+| Authentication failures: brute force, credential stuffing | Failed-login limits per IP and per username; long passwords; Argon2 |
+| Authentication failures: weak passwords | Django validators, 15-character minimum |
+| JWT pitfalls (`alg: none`, weak key, no expiry) | SimpleJWT verifies the algorithm; separate optional signing key; 5-minute access tokens |
+| CSRF | Bearer tokens aren't sent automatically by browsers; session (admin) requests are CSRF-protected |
+| Sensitive data exposure | HTTPS settings; no tokens, passwords, or query strings in logs |
 
 ### Known limitations
 
-- **Credential stuffing:** one attempt per account across many accounts and IPs isn't stopped by rate limits. It would need breached-password checks or MFA.
-- **Shared IPs and failed attempts:** users behind one IP share the failed-attempt count, so several mistyped passwords in the same minute can briefly block that IP.
-- **Temporary lockout:** an attacker can use up a victim's per-username attempts, blocking that account for up to an hour.
-- **Per-process counts:** throttle counts live in Django's default in-memory cache, which each Gunicorn worker process keeps separately. With `WEB_CONCURRENCY=4`, an attacker whose requests are spread across the workers gets up to 4 times each limit (20 failed logins per minute per IP instead of 5). Module 8 moves the cache to Redis, which all workers share.
-- **Token table growth:** every login adds a row to `OutstandingToken`. SimpleJWT's `flushexpiredtokens` command removes expired ones; Module 8 schedules it with Celery Beat.
+- **Credential stuffing** (one attempt per account across many accounts and IPs) isn't stopped by rate limits; it would need breached-password checks or MFA.
+- **Shared IPs** share the anonymous and failed-login limits, and an attacker can use up a victim's per-username attempts for up to an hour (temporary, never permanent).
+- **Rate-limit counting isn't atomic** (read, modify, write in the cache), so two simultaneous requests can both be counted as one: a tiny overshoot.
+- **Refresh tokens are stored in full** in `OutstandingToken`; someone with database read access could use them until they expire (1 day).
+- **Geolocation** isn't implemented yet, so country analytics show `"Unknown"`.
+
+## Dependency Notes
+
+- **psycopg 3 instead of the brief's `psycopg2-binary`:** psycopg 3 is the maintained successor, and Django supports it directly. `psycopg2` is in maintenance mode.
+- **Django 6.1 with SimpleJWT 5.5.1:** SimpleJWT's release notes list support up to Django 5.2. The full test suite passes on 6.1; check for a newer SimpleJWT release before production.
+- **`django-redis`** (as the brief asks) rather than Django's built-in Redis backend: it adds connection-pool and timeout options, and `ttl()`, which the tests use.
 
 ## Development Notes
 
 ### Creating migrations after model changes
 
-In development the project folder is mounted into the container, so migration files created there appear directly in your repository:
+In development the project folder is mounted into the container, so migration files created there appear in your repository:
 
 ```bash
-docker compose exec web python manage.py makemigrations
+docker compose exec -u root web python manage.py makemigrations
 docker compose exec web python manage.py migrate
 ```
 
-The explicit `migrate` is needed because Gunicorn's `--reload` restarts the app on code changes but not the container, so the startup migration doesn't run again (`docker compose restart web` also works). If `makemigrations` hits a permission error writing through the bind mount, run it as root: `docker compose exec -u root web python manage.py makemigrations`.
-
-To check that models and migration files agree (useful before committing):
-
-```bash
-docker compose exec web python manage.py makemigrations --check --dry-run
-```
+The explicit `migrate` is needed because Gunicorn's `--reload` restarts the app but not the container, so the startup migration doesn't run again. To check that models and migration files agree: `makemigrations --check --dry-run`.
 
 ### Development vs production
 
 | | Development | Production |
 |---|---|---|
 | Command | `docker compose up -d` | `docker compose -f docker-compose.yml up -d` |
-| Code changes | Picked up automatically (bind mount + Gunicorn `--reload`) | Require an image rebuild |
-| Gunicorn workers | 1 (with 4 threads) | Set with `WEB_CONCURRENCY` |
-| `DEBUG` | `True` | `False` |
+| Code changes | Picked up automatically by `web` (bind mount + `--reload`); `docker compose restart worker beat` for task code | Require an image rebuild |
+| Gunicorn workers | 1 (with 4 threads) | `WEB_CONCURRENCY` |
+| `DEBUG` / `USE_TLS` | `True` / `False` | `False` / `True` |
 
-`docker compose up` automatically merges `docker-compose.override.yml`, which holds the development-only settings. Passing `-f docker-compose.yml` uses only the base file.
+The `Dockerfile` is multi-stage and runs as a non-root user. `docker-entrypoint.sh` applies migrations, then starts Gunicorn with `exec`, so it receives `docker stop`'s shutdown signal directly. The worker and Beat use the same image without the entrypoint. With several web replicas, migrations would run as a separate one-off job before deploying.
 
-The `Dockerfile` is multi-stage: the first stage installs dependencies, and the final image copies only the installed packages and the code. The application runs as a non-root user (`appuser`).
+### Measuring performance
 
-On every start, `docker-entrypoint.sh` applies pending migrations, then starts Gunicorn with `exec`, so Gunicorn receives `docker stop`'s shutdown signal directly. With several web replicas in production, migrations would instead run once, as a separate one-off job before deploying, so replicas don't race to migrate the same database.
+The request log's `duration_ms` field is the server-side time. For the numbers in the README: 60 redirects with `curl`, then the median of their log lines, skipping the first requests on each thread (they open their database and Redis connections). Query counts come from `CaptureQueriesContext` in `manage.py shell`. The test client can't measure connection behaviour, because it keeps the database connection open across requests.
 
 ### Tooling and CI
 
-Code quality checks run before every commit with [pre-commit](https://pre-commit.com/):
-
-| Hook | Checks |
-|---|---|
-| pre-commit-hooks | Trailing whitespace, final newlines, YAML/TOML syntax, merge conflict markers, private keys, files over 500 KB |
-| Ruff | Linting and formatting |
-| mypy + django-stubs + djangorestframework-stubs | Static type checking with Django and DRF awareness |
-
-```bash
-pip install -r requirements-dev.txt
-pre-commit install            # run the hooks on every commit
-pre-commit run --all-files    # run them on the whole project
-```
-
-The mypy hook loads Django's settings, so its `additional_dependencies` must include every package Django imports at startup: each app in `INSTALLED_APPS`, everything `settings.py` imports, and the PostgreSQL driver (`psycopg` and `psycopg-binary`).
-
-GitHub Actions runs the same hooks, Django's system checks, a migrations check, the test suite on PostgreSQL 16, and a Docker build on every push and pull request.
+- **pre-commit:** file checks, Ruff (lint and format), mypy with Django and DRF stubs. The mypy hook loads Django's settings, so every package Django imports at startup must be in its `additional_dependencies`.
+- **Tests:** Django's test runner on PostgreSQL 16 and Redis 7. Celery tasks run inline in tests (eager mode), which is why one test imports Celery's Redis transport directly: eager mode never touches the broker. Cache keys get a `test` prefix, general rate limits are relaxed (the whole suite runs from one IP), and passwords use a fast hasher; the tests of each limit set their own rate.
+- **Coverage:** branch coverage, 99%. CI fails below the minimum, which only ever goes up. Settings are excluded (their environment branches can't all run in one process) and verified by the deploy check instead.
+- **CI** (GitHub Actions): pre-commit, `check`, `check --deploy --fail-level WARNING`, migrations check, tests with coverage (table in the run summary), and a Docker build.
+- **Before every push:** `git diff --name-only` (nothing unstaged that belongs to the change) and `git status --short` (nothing important untracked). Pre-commit and CI only see what's committed.
