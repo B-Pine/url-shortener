@@ -261,6 +261,7 @@ REST_FRAMEWORK = {
         "login_username": "10/hour",
         "register": "10/hour",
         "password_change": "5/hour",
+        "refresh": "30/min",
     },
     # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
     # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.

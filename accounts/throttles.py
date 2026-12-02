@@ -1,4 +1,7 @@
 from rest_framework.throttling import SimpleRateThrottle
+from rest_framework_simplejwt.exceptions import TokenBackendError
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.state import token_backend
 
 from core.observability.security_logs import hash_username
 
@@ -60,3 +63,24 @@ class LoginUsernameThrottle(FailedLoginThrottle):
             return None  # nothing to key on; the per-IP limit still applies
         digest = hash_username(username)
         return self.cache_format % {"scope": self.scope, "ident": digest}
+
+
+class RefreshThrottle(SimpleRateThrottle):
+    """Refresh and logout: limited per user, read from the verified token.
+
+    Everyone behind one campus IP refreshes every few minutes (5-minute access
+    tokens), so a per-IP limit would lock them all out. A token whose signature
+    or expiry fails has no trustworthy user, so those requests count per IP.
+    """
+
+    scope = "refresh"
+
+    def get_cache_key(self, request, view):
+        data = request.data if hasattr(request.data, "get") else {}
+        token = data.get("refresh")
+        try:
+            payload = token_backend.decode(token, verify=True)
+            ident = f"user:{payload[jwt_settings.USER_ID_CLAIM]}"
+        except (TokenBackendError, KeyError, TypeError):
+            ident = f"ip:{self.get_ident(request)}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}

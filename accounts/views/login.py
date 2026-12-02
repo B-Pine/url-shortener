@@ -1,5 +1,4 @@
 from rest_framework.exceptions import AuthenticationFailed
-from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from accounts.throttles import LoginIPThrottle, LoginUsernameThrottle
@@ -9,15 +8,16 @@ LOGIN_THROTTLES = [LoginIPThrottle, LoginUsernameThrottle]
 
 
 class LoginView(TokenObtainPairView):
-    """SimpleJWT's login with three limits.
+    """SimpleJWT's login, limited by failed attempts only: 5/min per IP and
+    10/hour per username.
 
-    The general anonymous limit (60/min per IP) counts every attempt. The
-    login limits count failed attempts only (5/min per IP, 10/hour per
-    username): the throttles check before the view runs, and a rejected
-    password is recorded here. Counts live in Redis, shared by every process.
+    The throttles check before the view runs, and a rejected password is
+    recorded here. Successful logins aren't counted, so many people behind one
+    IP can all log in; spamming successful logins requires a valid password.
+    Counts live in Redis, shared by every process.
     """
 
-    throttle_classes = [AnonRateThrottle, *LOGIN_THROTTLES]
+    throttle_classes = LOGIN_THROTTLES
 
     def post(self, request, *args, **kwargs):
         try:
