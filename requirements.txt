@@ -29,3 +29,4 @@ packaging==26.3
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 geoip2==5.4.0
+prometheus_client==0.26.0

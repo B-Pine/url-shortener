@@ -15,7 +15,7 @@ from shortener.models import ShortURL, Tag
 from shortener.services.short_urls import create_short_url, update_short_url
 
 ALIAS_PATTERN = re.compile(r"[A-Za-z0-9_-]{3,30}")
-RESERVED_ALIASES = {"admin", "api", "static", "health", "docs"}
+RESERVED_ALIASES = {"admin", "api", "static", "health", "docs", "metrics"}
 
 
 class ShortURLSerializer(serializers.ModelSerializer):

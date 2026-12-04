@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core.dependencies import REDIS_ERRORS
+from core.observability.metrics import REDIRECT_CACHE
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +23,13 @@ def get_cached_redirect(code):
     A Redis failure counts as a miss: the redirect falls back to Postgres.
     """
     try:
-        return cache.get(_key(code))
+        entry = cache.get(_key(code))
     except REDIS_ERRORS:
+        REDIRECT_CACHE.labels("error").inc()
         logger.warning("Redirect cache unavailable; reading from the database.", exc_info=True)
         return None
+    REDIRECT_CACHE.labels("hit" if entry is not None else "miss").inc()
+    return entry
 
 
 def cache_redirect(code, url):

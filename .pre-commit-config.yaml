@@ -32,6 +32,7 @@ repos:
           - djangorestframework
           - drf-spectacular
           - python-decouple
+          - prometheus_client==0.26.0
           - psycopg==3.3.7
           - psycopg-binary==3.3.7
           - dj-database-url

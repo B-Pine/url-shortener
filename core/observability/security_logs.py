@@ -2,6 +2,7 @@ import hashlib
 import logging
 
 from core.client_ip import get_client_ip
+from core.observability.metrics import SECURITY_EVENTS
 
 security_logger = logging.getLogger("security")
 
@@ -17,6 +18,7 @@ def log_security_event(event, request, **fields):
 
     Never pass passwords, tokens, cookies, headers or request bodies.
     """
+    SECURITY_EVENTS.labels(event).inc()
     user = getattr(request, "user", None)
     security_logger.warning(
         event,

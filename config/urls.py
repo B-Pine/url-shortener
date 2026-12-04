@@ -5,6 +5,7 @@ from rest_framework.routers import SimpleRouter
 
 from accounts.views import UserModerationViewSet
 from core.health import health_view
+from core.observability.metrics_view import metrics_view
 from shortener.views import ModerationURLViewSet, redirect_view
 
 moderation = SimpleRouter()
@@ -20,5 +21,6 @@ urlpatterns = [
     path("api/v1/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
     path("health", health_view, name="health"),
     path("health/", health_view),
+    path("metrics", metrics_view, name="metrics"),
     path("<str:short_code>/", redirect_view, name="redirect"),
 ]

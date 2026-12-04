@@ -5,6 +5,7 @@ from django.db import IntegrityError, OperationalError
 from kombu.exceptions import OperationalError as BrokerUnavailable
 from redis.exceptions import RedisError
 
+from core.observability.metrics import CLICK_RECORDINGS
 from shortener.services.archive import archive_expired_urls
 from shortener.services.clicks import record_click
 
@@ -41,7 +42,9 @@ def track_click(url_id, ip_address, user_agent, referrer):
     """
     try:
         track_click_task.delay(url_id, ip_address, user_agent, referrer)
+        CLICK_RECORDINGS.labels("queued").inc()
     except (BrokerUnavailable, RedisError):
+        CLICK_RECORDINGS.labels("direct").inc()
         logger.warning(
             "Task queue unavailable; recording click %s directly.", url_id, exc_info=True
         )

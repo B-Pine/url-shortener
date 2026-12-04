@@ -26,7 +26,7 @@ USE_TLS = config("USE_TLS", default=False, cast=bool)
 SECURE_SSL_REDIRECT = USE_TLS
 
 # Container healthchecks probe plain http://localhost inside the network.
-SECURE_REDIRECT_EXEMPT = [r"^health/?$"]
+SECURE_REDIRECT_EXEMPT = [r"^health/?$", r"^metrics$"]
 SESSION_COOKIE_SECURE = USE_TLS
 CSRF_COOKIE_SECURE = USE_TLS
 
@@ -288,3 +288,6 @@ SPECTACULAR_SETTINGS = {
 
 # GeoLite2 City database for click geolocation; empty = geolocation off.
 GEOIP_PATH = config("GEOIP_PATH", default="")
+
+# Bearer token Prometheus must send to /metrics; empty = endpoint disabled (404).
+METRICS_TOKEN = config("METRICS_TOKEN", default="")
