@@ -78,6 +78,36 @@ class FreeTierLimitServiceTests(TestCase):
 
         create_short_url("https://example.com/new", owner=self.free)
 
+    def test_reactivating_a_paused_url_within_the_limit(self):
+        paused = create_short_url("https://example.com/p", owner=self.free, is_active=False)
+
+        update_short_url(paused, is_active=True)
+
+        paused.refresh_from_db()
+        self.assertTrue(paused.is_active)
+        self.assertIsNone(paused.archived_at)
+
+    def test_update_can_replace_tags(self):
+        from shortener.models import Tag
+
+        url = create_short_url("https://example.com/t", owner=self.free)
+        tag = Tag.objects.create(name="update-tag")
+
+        update_short_url(url, tags=[tag])
+
+        self.assertEqual([t.name for t in url.tags.all()], ["update-tag"])
+
+    def test_alias_race_on_update_is_a_validation_error(self):
+        from rest_framework.exceptions import ValidationError
+
+        taken = create_short_url(
+            "https://example.com/a", owner=self.premium, custom_alias="race-me"
+        )
+        other = create_short_url("https://example.com/b", owner=self.premium)
+
+        with self.assertRaises(ValidationError):
+            update_short_url(other, custom_alias=taken.custom_alias)
+
 
 class FreeTierLimitAPITests(APITestCase):
     def setUp(self):

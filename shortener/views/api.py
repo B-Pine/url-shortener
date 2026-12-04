@@ -16,8 +16,8 @@ from shortener.serializers.shorturl import ShortURLSerializer
 
 
 @extend_schema_view(
-    get=extend_schema(summary="List Short URLs (paginated, filterable,sortable)"),
-    post=extend_schema(
+    list=extend_schema(summary="List Short URLs (paginated, filterable,sortable)"),
+    create=extend_schema(
         summary="Create a short URL",
         examples=[
             OpenApiExample(

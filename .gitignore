@@ -8,3 +8,7 @@ db.sqlite3
 staticfiles/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+C/
+geoip/*.mmdb

@@ -9,6 +9,18 @@ services:
       interval: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    # Append-only file: Redis will also hold Celery's task queue (step 4), and
+    # queued click tasks should survive a Redis restart.
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
   web:
     build: .
     env_file: .env
@@ -17,6 +29,63 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./geoip:/geoip:ro
+    healthcheck:
+      # python:slim has no curl; urlopen raises on 503, which fails the check.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    environment:
+      # Each Gunicorn worker writes its counters here; /metrics adds them up.
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus
+
+  worker:
+    build: .
+    env_file: .env
+    entrypoint: []
+    command: ["celery", "-A", "config", "worker", "--loglevel=info", "--concurrency=2"]
+    volumes:
+      - ./geoip:/geoip:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: .
+    env_file: .env
+    entrypoint: []
+    # The schedule's state file goes to /tmp: the image's /app isn't writable by appuser.
+    command: ["celery", "-A", "config", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.3
+    # Only starts with: docker compose --profile monitoring up -d
+    profiles: ["monitoring"]
+    env_file: .env
+    # Prometheus reads the token from a file; write it from .env at start,
+    # so the token lives in one place.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - printf %s "$$METRICS_TOKEN" > /tmp/metrics_token && exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - web
 
 volumes:
   pgdata:
+  redisdata:
+  promdata:

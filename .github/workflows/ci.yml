@@ -22,6 +22,9 @@ env:
   DEBUG: "False"
   ALLOWED_HOSTS: localhost,127.0.0.1
   DATABASE_URL: postgres://shortener:shortener@localhost:5432/shortener
+  REDIS_URL: redis://localhost:6379/0
+  CELERY_BROKER_URL: redis://localhost:6379/1
+  COVERAGE_MIN: "96"
 
 jobs:
   lint:
@@ -63,6 +66,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -73,7 +85,7 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt coverage==7.18.0
 
       - name: Django system checks
         run: python manage.py check
@@ -84,8 +96,21 @@ jobs:
       - name: Apply migrations to a fresh database
         run: python manage.py migrate --noinput
 
-      - name: Run tests
-        run: python manage.py test
+      - name: Run tests with coverage
+        run: coverage run manage.py test
+
+      - name: Coverage report
+        run: |
+          coverage report --fail-under=${{ env.COVERAGE_MIN }}
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Production security check
+        env:
+          DEBUG: "False"
+          USE_TLS: "True"
+          # check --deploy rejects short keys; this value is only for the check.
+          SECRET_KEY: ci-deploy-check-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ
+        run: python manage.py check --deploy --fail-level WARNING
 
   docker:
     name: Build Docker image

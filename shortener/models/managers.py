@@ -12,9 +12,6 @@ class ShortURLQuerySet(models.QuerySet):
     def expired_urls(self):
         return self.filter(expires_at__lte=timezone.now())
 
-    def popular_urls(self):
-        return self.order_by("-click_count", "-created_at")
-
     def with_relations(self):
         return self.select_related("owner").prefetch_related("tags")
 
@@ -39,6 +36,10 @@ class ShortURLQuerySet(models.QuerySet):
             .order_by(Case(When(short_code=code, then=0), default=1))
             .first()
         )
+
+    def archivable(self, cutoff):
+        """Expired at or before cutoff and not archived yet."""
+        return self.filter(expires_at__lte=cutoff, archived_at__isnull=True)
 
 
 URLManager = models.Manager.from_queryset(ShortURLQuerySet)

@@ -1,4 +1,6 @@
+from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -40,6 +42,7 @@ class LoginIPThrottleTests(APITestCase):
                 response = login(self.client, f"student{i}", PASSWORD)
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 0})
     def test_spoofed_forwarded_for_header_does_not_reset_the_limit(self):
         for i in range(5):
             login(self.client, "nobody", "wrong", HTTP_X_FORWARDED_FOR=f"203.0.113.{i}")
@@ -111,3 +114,20 @@ class RegisterThrottleTests(APITestCase):
         response = self.register("real", PASSWORD)
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class MalformedLoginTests(APITestCase):
+    """Bad input must be a clean 400, never a 500 from the throttles."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_missing_username_is_400(self):
+        response = self.client.post(reverse("auth-login"), {"password": "x"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_json_list_body_is_400(self):
+        response = self.client.post(reverse("auth-login"), ["not", "an", "object"], format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

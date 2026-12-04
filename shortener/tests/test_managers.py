@@ -37,30 +37,16 @@ class ShortURLQuerySetTests(TestCase):
         )
         self.assertCountEqual(self.owner.urls.active_urls(), [self.no_expiry, self.future])
 
-    def test_popular_urls_order_by_clicks_then_newest(self):
-        now = timezone.now()
-        ShortURL.objects.filter(pk=self.no_expiry.pk).update(click_count=10)
-        ShortURL.objects.filter(pk=self.future.pk).update(
-            click_count=3, created_at=now - timedelta(days=2)
-        )
-        ShortURL.objects.filter(pk=self.expired.pk).update(
-            click_count=3, created_at=now - timedelta(days=1)
-        )
+    def test_with_relations_loads_owner_and_tags_in_two_queries(self):
+        tag = Tag.objects.create(name="manager-test")
+        for url in ShortURL.objects.all():
+            url.tags.add(tag)
 
-        codes = list(ShortURL.objects.popular_urls().values_list("pk", flat=True))
+        with self.assertNumQueries(2):
+            rows = [
+                (url.owner.username, [t.name for t in url.tags.all()])
+                for url in ShortURL.objects.with_relations()
+            ]
 
-        self.assertEqual(codes[:3], [self.no_expiry.pk, self.expired.pk, self.future.pk])
-
-        def test_with_relations_loads_owner_and_tags_in_two_queries(self):
-            tag = Tag.objects.create(name="manager-test")
-            for url in ShortURL.objects.all():
-                url.tags.add(tag)
-
-            with self.assertNumQueries(2):
-                rows = [
-                    (url.owner.username, [t.name for t in url.tags.all()])
-                    for url in ShortURL.objects.with_relations()
-                ]
-
-            self.assertEqual(len(rows), 4)
-            self.assertTrue(all(name == "ana" and tags == ["manager-test"] for name, tags in rows))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(name == "ana" and tags == ["manager-test"] for name, tags in rows))

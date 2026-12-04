@@ -1,8 +1,14 @@
+import sys
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import dj_database_url
+from celery.schedules import crontab
 from decouple import Csv, config
+
+# true when running "manage.py test"
+TESTING = sys.argv[1:2] == ["test"]
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -14,7 +20,27 @@ SECRET_KEY = config("SECRET_KEY")
 DEBUG = config("DEBUG", default=False, cast=bool)
 
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="localhost, 127.0.0.1", cast=Csv())
+NUM_PROXIES = config("NUM_PROXIES", default=0, cast=int)
 
+USE_TLS = config("USE_TLS", default=False, cast=bool)
+SECURE_SSL_REDIRECT = USE_TLS
+
+# Container healthchecks probe plain http://localhost inside the network.
+SECURE_REDIRECT_EXEMPT = [r"^health/?$", r"^metrics$"]
+SESSION_COOKIE_SECURE = USE_TLS
+CSRF_COOKIE_SECURE = USE_TLS
+
+# HSTS: browsers refuse plain HTTP to this host for a year once they've seen it.
+SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=31536000 if USE_TLS else 0, cast=int)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = USE_TLS
+
+if USE_TLS and NUM_PROXIES:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = config("CSRF_TRUSTED_ORIGINS", default="", cast=Csv())
+
+# HSTS preload means asking browsers to hard-code this domain as HTTPS-only,
+# which is very hard to undo; it's a deliberate per-domain decision, not a default.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
 
 # Application definition
 
@@ -36,7 +62,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
-    "config.middleware.RequestLoggingMiddleware",
+    "core.observability.middleware.RequestLoggingMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -65,20 +91,62 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 DATABASES = {"default": dj_database_url.parse(config("DATABASE_URL"))}
+DATABASES["default"]["CONN_MAX_AGE"] = config(
+    "DB_CONN_MAX_AGE", default=60, cast=int
+)  # keep the connection open for up to 60 s and reuse it
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
+DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
+
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+]
+if TESTING:
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+
+# Shared by every Gunicorn worker and Celery process (unlike the per-process
+# default LocMem cache), so throttle counts and cached redirects are the same
+# everywhere. Database 0 is the cache; Celery's queue uses another one.
+CACHES = {
+    "default": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": config("REDIS_URL"),
+        "KEY_PREFIX": "test" if TESTING else "",
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            # Fail fast instead of hanging a request when Redis is unreachable.
+            "SOCKET_CONNECT_TIMEOUT": 1,
+            "SOCKET_TIMEOUT": 1,
+        },
+    }
+}
+
 
 AUTH_USER_MODEL = "accounts.User"
+
+LOG_FORMAT = config("LOG_FORMAT", default="json")  # "plain" for readable dev logs
 
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {
-        "console": {"class": "logging.StreamHandler"},
+    "formatters": {
+        "json": {"()": "core.observability.log_format.JsonFormatter"},
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
     },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": LOG_FORMAT},
+    },
+    # Everything (our apps, Celery, security events) reaches the console via root.
+    "root": {"handlers": ["console"], "level": "INFO"},
     "loggers": {
-        "config.middleware": {"handlers": ["console"], "level": "INFO"},
+        # Replaces Django's default handler, which prints only when DEBUG=True:
+        # 500 tracebacks (django.request, ERROR) must be logged in production too.
+        "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
         "django.db.backends": {
             "handlers": ["console"],
             "level": config("DB_LOG_LEVEL", default="INFO"),
+            "propagate": False,
         },
     },
 }
@@ -93,6 +161,7 @@ AUTH_PASSWORD_VALIDATORS = [
     },
     {
         "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 15},
     },
     {
         "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
@@ -121,32 +190,82 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
+MAILERS: dict[str, dict[str, Any]]
+if DEBUG:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.console.EmailBackend",
+        },
+    }
+else:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": config("EMAIL_HOST", default="localhost"),
+                "port": config("EMAIL_PORT", default=587, cast=int),
+                "username": config("EMAIL_HOST_USER", default=""),
+                "password": config("EMAIL_HOST_PASSWORD", default=""),
+                "use_tls": config("EMAIL_USE_TLS", default=True, cast=bool),
+            },
+        }
+    }
 
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
+# Celery: Redis database 1 is the task queue (database 0 is the cache, which
+# tests clear). Clicks are fire-and-forget, so no results are stored.
+CELERY_BROKER_URL = config("CELERY_BROKER_URL")
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# If Redis is unreachable, fail fast so the caller can fall back (no retry loop
+# inside .delay(), no long connection wait).
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 1}
+# Tests run tasks inline instead of needing a worker.
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+
+# Beat (the scheduler) puts these tasks on the queue at the given times; the
+# worker runs them. Run exactly one Beat process, or every job runs twice.
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_BEAT_SCHEDULE = {
+    "flush-expired-tokens": {
+        "task": "accounts.tasks.flush_expired_tokens_task",
+        "schedule": crontab(hour=3, minute=0),
+    },
+    "archive-expired-urls": {
+        "task": "shortener.tasks.archive_expired_urls_task",
+        "schedule": crontab(hour=2, minute=30),
     },
 }
 
 REST_FRAMEWORK = {
-    "EXCEPTION_HANDLER": "config.exceptions.custom_exception_handler",
+    "EXCEPTION_HANDLER": "core.api.exceptions.custom_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_PAGINATION_CLASS": "config.pagination.StandardResultsSetPagination",
+    "DEFAULT_PAGINATION_CLASS": "core.api.pagination.StandardResultsSetPagination",
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         # kept for admin and browsable API (CSRF-Protected)
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
     "DEFAULT_THROTTLE_RATES": {
+        "anon": "10000/min" if TESTING else "60/min",
+        "user": "10000/min" if TESTING else "120/min",
+        "redirect": "10000/min" if TESTING else "300/min",
         "login": "5/min",
         "login_username": "10/hour",
         "register": "10/hour",
         "password_change": "5/hour",
+        "refresh": "30/min",
     },
     # Only trust X-Forwarded-For when a proxy we control sets it. 0 = use the
     # connecting IP; behind N proxies, set NUM_PROXIES=N in the environment.
-    "NUM_PROXIES": config("NUM_PROXIES", default=0, cast=int),
+    "NUM_PROXIES": NUM_PROXIES,
 }
 
 SIMPLE_JWT = {
@@ -166,3 +285,9 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Create short URLs and redirect to the original.",
     "VERSION": "1.0.0",
 }
+
+# GeoLite2 City database for click geolocation; empty = geolocation off.
+GEOIP_PATH = config("GEOIP_PATH", default="")
+
+# Bearer token Prometheus must send to /metrics; empty = endpoint disabled (404).
+METRICS_TOKEN = config("METRICS_TOKEN", default="")
