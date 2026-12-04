@@ -129,6 +129,7 @@ Redis is an optimisation for the redirect and a requirement for the API's rate l
 | Redirect rate limit | Visit allowed (logged `WARNING`) | The redirect must stay up |
 | API rate limits | `503 Service Unavailable` (logged `ERROR`) | Fail closed: login must never run without its limits |
 | `/health` | `200` `"degraded"` | Redirects still work; `503` would pull every container (they share one Redis) out of traffic |
+| Metrics | Counted as `redirect_cache_lookups_total{result="error"}` and `click_recordings_total{mode="direct"}` | The outage shows up on a graph, not only in the logs |
 
 Redis calls time out after 1 second, so an unresponsive Redis fails fast instead of hanging requests. A missing dependency (for example a module not installed) is not treated as an outage and still fails loudly.
 
@@ -136,8 +137,13 @@ Redis calls time out after 1 second, so an unresponsive Redis fails fast instead
 
 - **JSON logs:** one JSON object per line (`time` in UTC, `level`, `logger`, `message`, plus fields), so log tools can filter on fields instead of searching text. `LOG_FORMAT=plain` gives readable development logs.
 - **Every logger reaches the console,** including Django's own: its default handler prints only when `DEBUG=True`, which would have hidden 500 tracebacks in production. Celery uses the same configuration.
-- **Request log:** method, path, status, `duration_ms`, client IP. Never the query string, headers, or body, which can carry tokens or passwords. `/health` is not logged.
+- **Request log:** method, path, status, `duration_ms`, client IP. Never the query string, headers, or body, which can carry tokens or passwords. `/health` and `/metrics` are not logged.
 - **Security events** on the `security` logger (`WARNING`): `login_failed` (with a SHA-256 hash of the lowercased username, not the username), `invalid_token`, `permission_denied`, `rate_limited`, and the moderation audit events `url_moderated` and `user_tier_changed`. Each has the client IP, method, path, and user id.
+- **Metrics (Prometheus):** `prometheus-client` directly, with five metrics chosen on purpose: `http_requests_total` and `http_request_duration_seconds` (by method, view name, status), `redirect_cache_lookups_total` (hit, miss, error), `click_recordings_total` (queued, direct), and `security_events_total` (by event). Recorded in the request middleware, the redirect cache, the click queue, and the security log.
+- **Labels stay low-cardinality:** each distinct label value is a separate time series, so labels use the view's *name* (`redirect`, `shorturl-list`), never the path, short code, user, or IP. Unknown HTTP methods share the label `OTHER`, and unmatched paths share `unmatched`, because both are chosen by the client.
+- **Multiprocess mode:** each Gunicorn worker is a separate process with its own counters. In `web`, `PROMETHEUS_MULTIPROC_DIR` makes every worker write its counts to files, and `/metrics` adds them up. The entrypoint empties the folder after `migrate`, before Gunicorn starts. No Gunicorn `child_exit` hook is needed: it only cleans up live gauges, and counters from replaced workers must keep counting.
+- **`/metrics` is protected:** it answers only with `Authorization: Bearer <METRICS_TOKEN>` (compared in constant time) and returns `404` otherwise, or when no token is configured, so it can't be discovered. Metrics reveal traffic, errors, and the endpoints that exist.
+- **Prometheus server** runs only with the `monitoring` Compose profile (`prom/prometheus` 3.5 LTS). It scrapes `web:8000` every 15 seconds; the token is written from `.env` to a file at start, so it lives in one place.
 - **Health check:** `GET /health` runs `SELECT 1` and a Redis `PING`. It's a readiness-style check: Compose uses it to mark the container healthy or unhealthy (it doesn't restart it). On Kubernetes, liveness would need a separate check without dependencies, since restarting the app can't fix Postgres.
 
 ### Database connections
@@ -174,6 +180,7 @@ erDiagram
         bool is_active "default true"
         datetime expires_at "nullable, null = never expires"
         datetime archived_at "nullable, set by the nightly job"
+        bool disabled_by_moderator "default false, only moderators change it"
         varchar title "blank allowed"
         text description "blank allowed"
         varchar favicon "URL, blank allowed"
@@ -214,6 +221,7 @@ erDiagram
 | `ShortURL.owner` | `ForeignKey(..., on_delete=CASCADE, related_name="urls")` | Every URL belongs to a user |
 | `ShortURL.expires_at` | `null=True` | `NULL` means "never expires" |
 | `ShortURL.archived_at` | `null=True`, no index | Only the nightly job filters on it |
+| `ShortURL.disabled_by_moderator` | `BooleanField(default=False)` | Separate from `is_active`, so a moderator's block can't be undone by the owner |
 | `ShortURL.created_at` | `auto_now_add=True, db_index=True` | Default sort key for lists |
 | `ShortURL.click_count` | No index | Changes on every click; an index would slow the hottest write and rule out Postgres's cheaper HOT updates |
 | `Click.url` | `ForeignKey(..., on_delete=CASCADE, related_name="clicks")` | Clicks are meaningless without their URL |
@@ -243,12 +251,13 @@ The Admin tier is the API's moderation role. It's separate from Django's `is_sta
 - **URLs:** see every user's URLs, filter by owner or domain (`?domain=evil.example`), and switch a URL off or on. Only `is_active` is writable, so a moderator can't change where a link points. There's no delete: deactivating is reversible.
 - **Users:** list users and move them between Free and Premium.
 - **No privilege escalation:** the Admin tier can't be assigned through the API, and Admin accounts (including the moderator's own) can't be changed there. Admins are created in the Django admin by a superuser, so one stolen admin token can't create more admins.
+- **Blocks stick:** switching a link off sets `disabled_by_moderator`. The owner's API refuses to reactivate it (`403`, code `disabled_by_moderator`); only a moderator can lift it. Owners can still edit or delete the link. Without this, an abusive owner could simply switch the link back on.
 - **Audit trail:** every moderation action is logged as a security event with who, the target, and the before and after values.
 - Moderation reuses the owner's update service, so the Free limit and cache invalidation apply to it too.
 
 ### Custom aliases
 
-Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or underscores. Aliases and generated codes share `/<code>/`, so an alias can't equal an existing alias or short code, and generated codes skip existing aliases. A race on the same alias is caught by the database's unique constraint and answered with `400`. Reserved words (`admin`, `api`, `static`, `health`, `docs`, in any case) are rejected because those paths are matched before the redirect.
+Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or underscores. Aliases and generated codes share `/<code>/`, so an alias can't equal an existing alias or short code, and generated codes skip existing aliases. A race on the same alias is caught by the database's unique constraint and answered with `400`. Reserved words (`admin`, `api`, `static`, `health`, `docs`, `metrics`, in any case) are rejected because those paths are matched before the redirect.
 
 ## Analytics
 
@@ -268,11 +277,13 @@ Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or under
 | Redirect | 300 per minute | Client IP | `RedirectRateThrottle` |
 | Login | 5 **failed** attempts per minute | Client IP | `LoginIPThrottle` |
 | Login | 10 **failed** attempts per hour | Username, from any IP | `LoginUsernameThrottle` |
+| Refresh and logout | 30 per minute | User id from the verified token (client IP for invalid tokens) | `RefreshThrottle` |
 | Register | 10 attempts per hour | Client IP | scoped |
 | Password change | 5 attempts per hour | User id | scoped |
 
 - **How anonymous users are limited:** they have no user id, so the key is the **client IP**. With `NUM_PROXIES=0` it's the connecting address and `X-Forwarded-For` is ignored (clients can forge it); behind N proxies you control, it's the address your proxy recorded. Logged-in users are counted by user id, so changing network doesn't reset their limit and users behind one NAT don't share it.
-- **Every endpoint has a limit,** not only `POST`s. A view's own throttle list replaces the global one, so login keeps the anonymous limit explicitly (it counts only failures otherwise).
+- **Every endpoint has a limit,** not only `POST`s. Login, refresh, and logout don't use the general anonymous limit: everyone behind one campus IP refreshes every few minutes (5-minute access tokens), so a per-IP count of successful requests would lock them all out. Login counts failed attempts only (spamming successful logins requires a valid password); refresh and logout are counted per user, read from the verified token's signature and expiry (no database query), and invalid tokens per IP.
+- **A view's own `throttle_classes` replaces the global list.** That's why each of these views sets its list explicitly: removing the line would silently fall back to the global per-IP limit.
 - **Login counts failed attempts only,** so many people behind one IP can log in correctly; the per-username limit stops guessing spread across many IPs.
 - **The redirect limit is the highest** (a link shared across a campus means many genuine clicks from one IP); throttled visits record no click, so it also stops click inflation.
 - **Register** stops scripts from multiplying the Free quota with throwaway accounts. **Password change** stops a stolen access token from being used to guess the current password.
@@ -347,7 +358,7 @@ The request log's `duration_ms` field is the server-side time. For the numbers i
 ### Tooling and CI
 
 - **pre-commit:** file checks, Ruff (lint and format), mypy with Django and DRF stubs. The mypy hook loads Django's settings, so every package Django imports at startup must be in its `additional_dependencies`.
-- **Tests:** Django's test runner on PostgreSQL 16 and Redis 7. Celery tasks run inline in tests (eager mode), which is why one test imports Celery's Redis transport directly: eager mode never touches the broker. Cache keys get a `test` prefix, general rate limits are relaxed (the whole suite runs from one IP), and passwords use a fast hasher; the tests of each limit set their own rate.
+- **Tests:** Django's test runner on PostgreSQL 16 and Redis 7. Celery tasks run inline in tests (eager mode), which is why one test imports Celery's Redis transport directly: eager mode never touches the broker. Cache keys get a `test` prefix, general rate limits are relaxed (the whole suite runs from one IP), and passwords use a fast hasher; the tests of each limit set their own rate, and the shared-network test patches in the production rates (relaxed rates once hid a lockout). Tests that depend on `NUM_PROXIES` pin it, so a developer's `.env` can't change their result. The suite empties Redis database 0, so running it also clears the development cache.
 - **Coverage:** branch coverage, 99%. CI fails below the minimum 96%, which only ever goes up. Settings are excluded (their environment branches can't all run in one process) and verified by the deploy check instead.
 - **CI** (GitHub Actions): pre-commit, `check`, `check --deploy --fail-level WARNING`, migrations check, tests with coverage (table in the run summary), and a Docker build.
 - **Before every push:** `git diff --name-only` (nothing unstaged that belongs to the change) and `git status --short` (nothing important untracked). Pre-commit and CI only see what's committed.
