@@ -64,7 +64,7 @@ class CustomAliasAPITests(APITestCase):
                 self.assertIn("custom_alias", response.data["errors"])
 
     def test_rejects_reserved_alias_in_any_case(self):
-        for alias in ["admin", "API"]:
+        for alias in ["admin", "API", "metrics"]:
             with self.subTest(alias=alias):
                 response = self.create(custom_alias=alias)
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
