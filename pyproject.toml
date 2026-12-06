@@ -2,6 +2,8 @@
 target-version = "py312"
 line-length = 100
 extend-exclude = ["*/migrations/*"]
+# The preview service is its own project; its packages are first-party too.
+src = [".", "preview_service"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "DJ"]
