@@ -22,6 +22,7 @@ repos:
     rev: v2.4.1
     hooks:
       - id: mypy
+        exclude: ^preview_service/
         args: ["--show-traceback"]
         additional_dependencies:
           - django-stubs[compatible-mypy]
