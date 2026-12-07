@@ -67,6 +67,21 @@ services:
       redis:
         condition: service_healthy
 
+  preview:
+    build: ./preview_service
+    # Only what it needs, not the whole .env: this service never sees the DB password.
+    # ":?" makes Compose stop with this message if the value is missing.
+    environment:
+      PREVIEW_SECRET_KEY: ${PREVIEW_SECRET_KEY:?set PREVIEW_SECRET_KEY in .env}
+      PREVIEW_SERVICE_TOKEN: ${PREVIEW_SERVICE_TOKEN:?set PREVIEW_SERVICE_TOKEN in .env}
+    # No "ports:" on purpose: only containers on the Compose network can reach it.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   prometheus:
     image: prom/prometheus:v3.5.3
     # Only starts with: docker compose --profile monitoring up -d

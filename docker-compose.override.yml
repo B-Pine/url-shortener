@@ -11,3 +11,8 @@ services:
   beat:
     volumes:
       - .:/app
+
+  preview:
+    command: gunicorn preview_project.wsgi:application --bind 0.0.0.0:8001 --reload --threads 4
+    volumes:
+      - ./preview_service:/app
