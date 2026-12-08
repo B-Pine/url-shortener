@@ -97,13 +97,20 @@ DATABASES["default"]["CONN_MAX_AGE"] = config(
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True  # before reusing it, check it's still alive
 DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 
+# Django's own Argon2PasswordHasher must not be listed as well: it uses the same
+# algorithm name, and the last hasher with a name wins when verifying.
 PASSWORD_HASHERS = [
-    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "accounts.hashers.OWASPArgon2PasswordHasher",
     "django.contrib.auth.hashers.PBKDF2PasswordHasher",
 ]
+
 if TESTING:
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
+
+# Password hashes allowed at once per web worker process (login, sign-up).
+# Total across the server = workers x this. See accounts/services/hashing.py.
+PASSWORD_HASH_SLOTS = config("PASSWORD_HASH_SLOTS", default=1, cast=int)
 
 # Shared by every Gunicorn worker and Celery process (unlike the per-process
 # default LocMem cache), so throttle counts and cached redirects are the same
