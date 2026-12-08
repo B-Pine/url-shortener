@@ -36,6 +36,15 @@ WSGI_APPLICATION = "preview_project.wsgi.application"
 # Stateless: the main app stores the metadata on ShortURL.
 DATABASES: dict = {}
 
+# Fetching other sites. Seconds and bytes; every value can be tuned from the
+# environment without a code change. Total < the main app's read timeout for
+# this service, and < Gunicorn's 30 s worker timeout.
+PREVIEW_CONNECT_TIMEOUT = float(os.environ.get("PREVIEW_CONNECT_TIMEOUT", "3"))
+PREVIEW_READ_TIMEOUT = float(os.environ.get("PREVIEW_READ_TIMEOUT", "5"))
+PREVIEW_TOTAL_TIMEOUT = float(os.environ.get("PREVIEW_TOTAL_TIMEOUT", "8"))
+PREVIEW_MAX_BYTES = int(os.environ.get("PREVIEW_MAX_BYTES", str(1024 * 1024)))
+PREVIEW_MAX_REDIRECTS = int(os.environ.get("PREVIEW_MAX_REDIRECTS", "3"))
+
 USE_TZ = True
 TIME_ZONE = "UTC"
 
