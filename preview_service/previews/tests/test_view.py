@@ -1,6 +1,10 @@
 import json
+from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
+
+from previews.errors import BlockedURL, TargetTimeout
+from previews.fetcher import Page
 
 TOKEN = "test-service-token"
 URL = "/api/v1/preview/"
@@ -53,5 +57,33 @@ class PreviewEndpointTests(SimpleTestCase):
         url = "https://example.com/" + "a" * 2048
         self.assertEqual(self.post({"url": url}).status_code, 400)
 
-    def test_valid_request_reaches_the_view(self):
-        self.assertEqual(self.post({"url": "https://example.com"}).status_code, 501)
+    @mock.patch("previews.views.fetch_page")
+    def test_preview_is_returned(self, fetch_page):
+        fetch_page.return_value = Page(
+            url="https://example.com/", html='<title>Example</title><link rel="icon" href="/i.png">'
+        )
+
+        response = self.post({"url": "https://example.com"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "url": "https://example.com/",
+                "title": "Example",
+                "description": "",
+                "favicon": "https://example.com/i.png",
+            },
+        )
+
+    @mock.patch("previews.views.fetch_page")
+    def test_fetch_errors_keep_their_status_and_reason(self, fetch_page):
+        for error, status in [(BlockedURL("no"), 422), (TargetTimeout("slow"), 504)]:
+            with self.subTest(reason=error.reason):
+                fetch_page.side_effect = error
+                with self.assertLogs("previews.views", level="INFO") as logs:
+                    response = self.post({"url": "https://example.com/secret?token=abc"})
+
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json()["errors"], {"reason": error.reason})
+                self.assertNotIn("token", logs.output[0])  # only the host is logged
