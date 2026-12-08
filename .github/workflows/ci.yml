@@ -128,15 +128,17 @@ jobs:
           cache-dependency-path: preview_service/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt coverage==7.18.0
 
       - name: Django system checks
         env:
           PREVIEW_SECRET_KEY: ci-only-not-a-real-secret
         run: python manage.py check
 
-      - name: Run tests
-        run: python manage.py test
+      - name: Run tests with coverage
+        run: |
+          coverage run --branch --source=previews,preview_project --omit="*/tests/*,*/wsgi.py" manage.py test
+          coverage report --fail-under=${{ env.COVERAGE_MIN }}
 
 
   docker:
