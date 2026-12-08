@@ -24,7 +24,7 @@ env:
   DATABASE_URL: postgres://shortener:shortener@localhost:5432/shortener
   REDIS_URL: redis://localhost:6379/0
   CELERY_BROKER_URL: redis://localhost:6379/1
-  COVERAGE_MIN: "96"
+  COVERAGE_MIN: "99"
 
 jobs:
   lint:

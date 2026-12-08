@@ -126,6 +126,7 @@ Settings are read from `.env` (see `.env.example`). Changes need `docker compose
 | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` | No | SMTP for production (`DEBUG=False`) |
 | `WEB_CONCURRENCY` | No | Gunicorn workers in production |
 | `DB_LOG_LEVEL` | No (`INFO`) | `DEBUG` logs every SQL query |
+| `PASSWORD_HASH_SLOTS` | No (`1`) | Password hashes (login, sign-up) allowed at once per Gunicorn worker; extra requests get `503` with `Retry-After` |
 
 ## API
 
@@ -245,7 +246,7 @@ Every error has the same shape:
 | `403` | Your tier doesn't allow it (Free limit, custom alias, analytics, moderation), or a moderator disabled the link |
 | `404` | Unknown code, or another user's URL |
 | `429` | Rate limit exceeded |
-| `503` | A required service (Redis) is unavailable, or no unique short code could be generated; safe to retry |
+| `503` | A required service (Redis) is unavailable, no unique short code could be generated, or the server is already hashing a password (login, sign-up); safe to retry |
 
 ## Monitoring
 
