@@ -105,6 +105,8 @@ if TESTING:
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 
+PASSWORD_HASH_SLOTS = config("PASSWORD_HASH_SLOTS", default=1, cast=int)
+
 # Shared by every Gunicorn worker and Celery process (unlike the per-process
 # default LocMem cache), so throttle counts and cached redirects are the same
 # everywhere. Database 0 is the cache; Celery's queue uses another one.

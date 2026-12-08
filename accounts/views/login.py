@@ -1,6 +1,7 @@
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from accounts.services.hashing import password_hash_slot
 from accounts.throttles import FailedLoginThrottle, LoginIPThrottle, LoginUsernameThrottle
 from core.observability.security_logs import hash_username, log_security_event
 
@@ -42,7 +43,10 @@ class LoginView(TokenObtainPairView):
     def post(self, request, *args, **kwargs):
         wrong_password = False
         try:
-            return super().post(request, *args, **kwargs)
+            # Order: per-IP and per-username slots (check_throttles), then a
+            # hash slot, then Argon2. A busy 503 gives the login slots back.
+            with password_hash_slot(request):
+                return super().post(request, *args, **kwargs)
         except AuthenticationFailed:
             wrong_password = True  # the slots stay taken: that's what the limits count
             username = request.data.get("username") if hasattr(request.data, "get") else None
@@ -54,6 +58,6 @@ class LoginView(TokenObtainPairView):
             )
             raise
         finally:
-            # Right password, bad input (400) or an error: no failed guess.
+            # Right password, bad input (400), busy (503) or an error: no failed guess.
             if not wrong_password:
                 self.release_login_slots()
