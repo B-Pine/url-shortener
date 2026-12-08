@@ -288,14 +288,66 @@ Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or under
 - **The redirect limit is the highest** (a link shared across a campus means many genuine clicks from one IP); throttled visits record no click, so it also stops click inflation.
 - **Register** stops scripts from multiplying the Free quota with throwaway accounts. **Password change** stops a stolen access token from being used to guess the current password.
 - **Counts live in Redis,** shared by every process and container.
-- **Algorithm:** a sliding window log (a list of timestamps per key, counting those inside the window): exact, with no burst at window boundaries.
+- **Algorithm:** the login limits use **atomic fixed-window counters** (see [Login under load](#login-under-load)). The other limits use DRF's sliding window log (a list of timestamps per key): exact, with no burst at window boundaries, but not atomic (see Known limitations).
+
+### Login under load
+
+The reviewer's load test found two problems with login. Both are fixed on the same principle: decide with cheap checks first, and only then run the expensive hash.
+
+| Finding | What the test showed | Cause |
+|---|---|---|
+| 1. The failed-login limit leaked under concurrency | 200 wrong passwords at once from one IP: 20 passwords checked instead of 5, and only 16 of 20 failures recorded | **Check-then-act:** the throttle read the count, Argon2 ran, then the failure was written (`get`, change in Python, `set`), so simultaneous requests all saw the old count and overwrote each other's writes (**lost updates**) |
+| 3. A login flood starved redirects | ~23 logins/s, each from a new IP with a new username (so neither per-person limit applied): redirects fell from 368/s to 11/s, p95 latency rose from 64 ms to 2,300 ms, memory reached 1.68 GB | Every login runs Argon2 (Django hashes even for unknown usernames, to prevent user enumeration), at about 100 MiB each with Django's defaults; logins and redirects share the same 4 Gunicorn threads |
+
+**Order of checks on `POST /api/v1/auth/login/`:**
+
+```mermaid
+flowchart LR
+    A[Request] --> B{Per-IP ticket<br/>INCR}
+    B -- over 5/min --> X1[429]
+    B --> C{Per-username ticket<br/>INCR}
+    C -- over 10/hour --> X2[429, IP ticket returned]
+    C --> D{Hash slot free<br/>in this process?}
+    D -- no --> X3[503 + Retry-After, tickets returned]
+    D --> E[Argon2]
+    E -- wrong password --> F[401, tickets kept]
+    E -- right password --> G[200 + tokens, tickets returned]
+```
+
+1. **Atomic reservations (Finding 1).** Each limit reserves a slot with Redis `INCR` before the password is checked. `INCR` is a single atomic command, so simultaneous requests get different numbers and only the first five go on to Argon2. A wrong password keeps its slot; a right password, invalid input, or a busy `503` gives it back (`DECR`), so only failures count. `LoginView.check_throttles` stops at the first refusal and returns the slots already taken: DRF's default asks every throttle, so a request refused per IP would still have used up the victim's per-username attempts. *Trade-off:* a fixed window (the key holds `time // duration`) allows up to twice the limit across a window boundary (5 at 10:00:59, 5 more at 10:01:00). An atomic sliding window would need a Redis sorted set and a Lua script; a bounded worst case of 10 is a large improvement on "as many as there are threads".
+2. **One hash at a time per worker process (Finding 3).** A `threading.BoundedSemaphore` (`accounts/services/hashing.py`, `PASSWORD_HASH_SLOTS`, default 1) wraps the hash in login and sign-up. It's taken **without waiting**: a request that finds it busy gets `503` with `Retry-After: 1` at once, because a thread waiting for the slot would still be unavailable to redirects. So at most one thread per process hashes, the other three keep serving redirects, and Argon2 memory is bounded at `workers × slots × memory per hash`. It's per process rather than in Redis because it limits concurrency, which a process can count for itself: it scales with `WEB_CONCURRENCY` automatically, can't get stuck after a crash, and needs no Redis-down policy. Password change isn't wrapped: it needs a logged-in account and is limited to 5 per hour per user. *Trade-off:* during a flood, real users may be asked to retry login or sign-up; redirects, the API for logged-in users, and token refresh (no hashing) are unaffected.
+3. **OWASP Argon2 parameters.** `accounts.hashers.OWASPArgon2PasswordHasher` uses OWASP's baseline for Argon2id (19 MiB, 2 iterations, parallelism 1) instead of Django's defaults (100 MiB, 2 iterations, parallelism 8). It keeps the algorithm name `argon2`, so existing hashes still verify and are re-hashed with the new parameters at the user's next login. Measured on a 2-CPU Linux machine:
+
+   | Parameters | Time per hash | Peak memory (process) |
+   |---|---|---|
+   | Django default: m=100 MiB, t=2, p=8 | 148 ms | 115 MB |
+   | OWASP: m=19 MiB, t=2, p=1 (used) | 23 ms | 33 MB |
+   | OWASP alternative: m=46 MiB, t=1, p=1 | 31 ms | 60 MB |
+
+   A cheaper hash also means one slot gets through about six times more logins per second before anyone sees a `503`. *Trade-off:* less memory per guess makes offline cracking of a stolen database cheaper; OWASP's baseline is judged sufficient, and the 15-character minimum password length matters more.
+
+**Evidence.** `accounts/tests/test_login_concurrency.py` reproduces both findings with threads and production rates (the relaxed test rates hide these bugs): 20 simultaneous wrong passwords from one IP now check exactly 5, and a flood from different IPs never runs more than one hash at a time. Before the fix, the first test failed with 20 checks instead of 5.
+
+**Before/after under the reviewer's load test** (the reviewer is asked to re-run it; the "after" column is filled in from that run):
+
+| | Before | After |
+|---|---|---|
+| Passwords checked, 200 simultaneous wrong attempts from one IP | 20 | *to be measured* (expected 5 or fewer) |
+| Redirects/s during the login flood | 11 (368 without the flood) | *to be measured* |
+| Redirect p95 during the flood | 2,300 ms | *to be measured* |
+| Memory during the flood | 1.68 GB | *to be measured* |
+
+**Production path.** These are defences inside the application. In production, two more layers would sit in front:
+
+- **A rate limit at the reverse proxy** on `/api/v1/auth/` per IP (for example nginx `limit_req`, or a Traefik RateLimit middleware if a gateway is added in Module 9), so a flood is turned away before it reaches Gunicorn at all.
+- **Separate login workers:** a second web service from the same image, with the proxy routing `/api/v1/auth/` to it. A login flood can then use up only that service's threads and memory, never the redirect workers'.
 
 ## Security Decisions
 
 - **JWT before session authentication,** so unauthenticated requests get `401` with `WWW-Authenticate: Bearer`. Session authentication stays for the Django admin and is CSRF-protected. Basic authentication was removed (password on every request, slow hash every time).
 - **Short access tokens, fixed refresh tokens, no rotation.** Access tokens can't be revoked statelessly, so they live 5 minutes. Refresh tokens aren't rotated: SimpleJWT gives a rotated token a fresh expiry and has no reuse detection, so a thief who refreshes first could keep a session alive indefinitely. A fixed refresh token dies after 1 day at the latest.
 - **Logout** blacklists the refresh token. **Password change** requires the current password, blacklists all the user's refresh tokens in the same transaction, and invalidates access tokens through the password-hash claim (`CHECK_REVOKE_TOKEN`).
-- **Passwords:** Argon2 (memory-hard, far more costly to crack on GPUs than PBKDF2); existing PBKDF2 hashes upgrade automatically at the next login. Minimum 15 characters (NIST SP 800-63B-4 for single-factor passwords), plus Django's similarity, common-password, and numeric checks. Usernames and emails are unique ignoring case.
+- **Passwords:** Argon2id with OWASP's baseline parameters (19 MiB, 2 iterations, parallelism 1; see [Login under load](#login-under-load)); memory-hard, far more costly to crack on GPUs than PBKDF2. Existing PBKDF2 hashes, and Argon2 hashes with Django's default parameters, upgrade automatically at the next login.
 - **Production settings (`USE_TLS=True`):** HTTPS redirect (`/health` exempt for the container probe), HSTS for one year, secure session and CSRF cookies. The proxy's `X-Forwarded-Proto` is trusted only when `NUM_PROXIES` is set, the same rule as client IPs. HSTS preload is a deliberate per-domain decision, so its check is silenced with that reason. CI runs `manage.py check --deploy` and fails on any warning.
 - **Email:** printed to the console in development; SMTP from environment variables in production (Django 6.1 refuses development backends in its deploy check).
 - **URL inputs are sanitised:** only `http`/`https`; no control characters; no embedded credentials (`https://paypal.com@evil.example` really points to `evil.example`); no links back to this service (any `ALLOWED_HOSTS` pattern or a loopback address).
@@ -318,7 +370,9 @@ Premium users can set `custom_alias`: 3 to 30 letters, digits, hyphens, or under
 
 - **Credential stuffing** (one attempt per account across many accounts and IPs) isn't stopped by rate limits; it would need breached-password checks or MFA.
 - **Shared IPs** share the anonymous and failed-login limits, and an attacker can use up a victim's per-username attempts for up to an hour (temporary, never permanent).
-- **Rate-limit counting isn't atomic** (read, modify, write in the cache), so two simultaneous requests can both be counted as one: a tiny overshoot.
+- **Most rate limits aren't atomic.** DRF's sliding window log reads, modifies, and writes the cache, so simultaneous requests can overshoot a limit slightly. Login uses atomic counters because each overshoot there buys a password guess and an Argon2 hash; elsewhere the overshoot is harmless.
+- **The login limits use fixed windows,** so up to twice the limit is possible across a window boundary.
+- **During a login or sign-up flood, real users may get `503` and have to retry** (the price of keeping redirects fast). Without a proxy-level limit, the flood still reaches Django.
 - **Refresh tokens are stored in full** in `OutstandingToken`; someone with database read access could use them until they expire (1 day).
 
 ## Dependency Notes
