@@ -7,34 +7,49 @@ from core.observability.security_logs import hash_username
 
 
 class FailedLoginThrottle(SimpleRateThrottle):
-    """Base for login limits that count failed attempts only.
+    """Base for login limits that count failed attempts only, safe under concurrency.
 
-    DRF's throttles record every request they allow. Here allow_request() only
-    checks the count, and LoginView calls record_failure() after a rejected
-    password, so people sharing one IP who log in correctly never use up the
-    limit; only guessing does.
+    Each attempt reserves a slot with Redis INCR *before* the password is
+    checked. INCR is one atomic command, so 200 requests arriving together get
+    200 different numbers and only the first `num_requests` go on to Argon2.
+    LoginView gives the slot back (release) when the password was right or the
+    check never ran; a wrong password keeps it. The count is "failed checks +
+    checks in progress", so it can never pass the limit.
+
+    Fixed window: the key ends with the window number (time // duration), so
+    every window starts at zero. Trade-off: up to 2x the limit across a window
+    edge (5 at 10:00:59, 5 more at 10:01:00). An atomic sliding window would
+    need a Redis sorted set and a Lua script.
     """
+
+    key: str | None
 
     def allow_request(self, request, view):
         if self.rate is None:  # pragma: no cover  (defensive: every scope has a rate)
             return True
-        self.key = self.get_cache_key(request, view)
-        if self.key is None:
+        base_key = self.get_cache_key(request, view)
+        if base_key is None:
+            self.key = None
             return True
         self.now = self.timer()
-        self.history = [t for t in self.cache.get(self.key, []) if t > self.now - self.duration]
-        if len(self.history) >= self.num_requests:
+        self.key = f"{base_key}:{int(self.now // self.duration)}"
+        # add() creates the counter only if it's missing. The TTL outlives the
+        # window, so a slot taken near the window's end can still be released.
+        self.cache.add(self.key, 0, self.duration * 2)
+        if self.cache.incr(self.key) > self.num_requests:
+            self.release()
             return self.throttle_failure()
         return True
 
-    def record_failure(self, request, view):
-        key = self.get_cache_key(request, view)
-        if self.rate is None or key is None:
-            return
-        now = self.timer()
-        history = [t for t in self.cache.get(key, []) if t > now - self.duration]
-        history.insert(0, now)
-        self.cache.set(key, history, self.duration)
+    def release(self):
+        """Give the reserved slot back (a refused, successful or invalid attempt)."""
+        if self.key is not None:
+            self.cache.decr(self.key)
+            self.key = None
+
+    def wait(self):
+        """Seconds until this window ends and the count starts again."""
+        return self.duration - (self.now % self.duration)
 
 
 class LoginIPThrottle(FailedLoginThrottle):

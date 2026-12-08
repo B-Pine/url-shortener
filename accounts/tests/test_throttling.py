@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import User
+from accounts.throttles import LoginIPThrottle
 
 PASSWORD = "S3cure-pass-123"
 
@@ -131,3 +132,30 @@ class MalformedLoginTests(APITestCase):
         response = self.client.post(reverse("auth-login"), ["not", "an", "object"], format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class LoginSlotTests(APITestCase):
+    """Slots are reserved before the password check and only failures keep them."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_refused_attempts_do_not_use_up_the_username_limit(self):
+        for _ in range(5):
+            login(self.client, "victim", "wrong", REMOTE_ADDR="10.0.0.1")
+        for _ in range(6):  # refused per IP, before the username limit is touched
+            self.assertEqual(
+                login(self.client, "victim", "wrong", REMOTE_ADDR="10.0.0.1").status_code,
+                status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        # Only the 5 real failures count, so 5 more checks are still allowed.
+        for i in range(5):
+            response = login(self.client, "victim", "wrong", REMOTE_ADDR=f"10.0.1.{i}")
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_retry_after_is_the_time_left_in_the_window(self):
+        throttle = LoginIPThrottle()
+        throttle.now = 125.0  # 5 seconds into the window that started at 120
+
+        self.assertEqual(throttle.wait(), 55.0)

@@ -60,7 +60,7 @@ class RedisDownAPITests(APITestCase):
     def test_throttled_endpoint_fails_closed_with_503(self):
         failure = ConnectionInterrupted(connection=None)
         with (
-            patch.object(cache, "get", side_effect=failure),
+            patch.object(cache, "add", side_effect=failure),
             self.assertLogs("core.api.exceptions", level="ERROR"),
         ):
             response = self.client.post(
