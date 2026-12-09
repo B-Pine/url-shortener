@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from .managers import URLManager
 from .tag import Tag
@@ -28,6 +29,7 @@ class ShortURL(models.Model):
     preview_status = models.CharField(
         max_length=10, choices=PreviewStatus.choices, default=PreviewStatus.PENDING
     )
+    preview_requested_at = models.DateTimeField(default=timezone.now)
     click_count = models.PositiveIntegerField(default=0)
     tags = models.ManyToManyField(Tag, related_name="urls", blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
