@@ -298,3 +298,9 @@ GEOIP_PATH = config("GEOIP_PATH", default="")
 
 # Bearer token Prometheus must send to /metrics; empty = endpoint disabled (404).
 METRICS_TOKEN = config("METRICS_TOKEN", default="")
+
+PREVIEW_SERVICE_URL = "" if TESTING else config("PREVIEW_SERVICE_URL", default="")
+PREVIEW_SERVICE_TOKEN = config("PREVIEW_SERVICE_TOKEN", default="")
+# Read timeout above the service's own 8 s budget for fetching a site.
+PREVIEW_CONNECT_TIMEOUT = config("PREVIEW_CONNECT_TIMEOUT", default=2, cast=float)
+PREVIEW_READ_TIMEOUT = config("PREVIEW_READ_TIMEOUT", default=10, cast=float)

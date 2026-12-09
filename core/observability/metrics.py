@@ -21,6 +21,12 @@ CLICK_RECORDINGS = Counter(
 )
 SECURITY_EVENTS = Counter("security_events", "Security events by type.", ["event"])
 
+PREVIEW_FETCHES = Counter(
+    "preview_fetches",
+    "Preview fetches by result: ok, rejected, unavailable or misconfigured.",
+    ["result"],
+)
+
 
 def method_label(method):
     """Anyone can send any HTTP method; unknown ones share one label."""

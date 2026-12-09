@@ -1,5 +1,6 @@
 import secrets
 import string
+from functools import partial
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -7,6 +8,8 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from shortener.models import ShortURL
+from shortener.services.previews import PREVIEW_RESET
+from shortener.tasks import queue_preview
 
 ALPHABET = string.ascii_letters + string.digits
 CODE_LENGTH = 7
@@ -89,6 +92,7 @@ def create_short_url(
                         is_active=is_active,
                     )
                     url.tags.set(tags)
+                    transaction.on_commit(partial(queue_preview, url.pk))
                     return url
             except IntegrityError:
                 # a new code fixes a code collision; nothing fixes a taken alias.
@@ -108,6 +112,9 @@ def update_short_url(url, *, tags=None, by_moderator=False, **changes):
     change is custom_alias, so an IntegrityError here means another request
     took the alias first.
     """
+    new_address = "original_url" in changes and changes["original_url"] != url.original_url
+    if new_address:
+        changes.update(PREVIEW_RESET)
     if by_moderator and "is_active" in changes:
         changes["disabled_by_moderator"] = not changes["is_active"]
     elif url.disabled_by_moderator and changes.get("is_active"):
@@ -126,6 +133,8 @@ def update_short_url(url, *, tags=None, by_moderator=False, **changes):
             url.save(update_fields=list(changes))
             if tags is not None:
                 url.tags.set(tags)
+            if new_address:
+                transaction.on_commit(partial(queue_preview, url.pk))
             return url
     except IntegrityError:
         raise _alias_taken() from None
