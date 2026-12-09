@@ -4,7 +4,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from previews.errors import BlockedURL, TargetUnavailable
+from previews.errors import BlockedURL, TargetUnavailable, UnknownHost
 from previews.ssrf import is_public_address, resolve_target
 
 
@@ -19,7 +19,7 @@ def fake_dns(table):
         except ValueError:
             pass
         if host not in table:
-            raise socket.gaierror("unknown name")
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in table[host]]
 
     return mock.patch("previews.ssrf.socket.getaddrinfo", getaddrinfo)
@@ -89,6 +89,25 @@ class ResolveTargetTests(SimpleTestCase):
             with self.subTest(url=url), self.assertRaises(BlockedURL):
                 resolve_target(url)
 
-    def test_unknown_name_is_unavailable_not_blocked(self):
-        with fake_dns({}), self.assertRaises(TargetUnavailable):
-            resolve_target("https://no-such-site.example/")
+    def test_name_that_does_not_exist_is_final(self):
+        # NXDOMAIN: retrying won't make it exist (422, the caller marks it failed).
+        with fake_dns({}), self.assertRaises(UnknownHost) as raised:
+            resolve_target("https://bugingo-innocent.mee/")
+
+        self.assertEqual(
+            (raised.exception.status_code, raised.exception.reason), (422, "unknown_host")
+        )
+
+    def test_invalid_host_name_is_final(self):
+        with self.assertRaises(UnknownHost):
+            resolve_target(f"https://{'a' * 64}.example/")
+
+    def test_temporary_dns_failure_may_be_retried(self):
+        def dns_server_unreachable(*args, **kwargs):
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+        with (
+            mock.patch("previews.ssrf.socket.getaddrinfo", dns_server_unreachable),
+            self.assertRaises(TargetUnavailable),
+        ):
+            resolve_target("https://example.com/")

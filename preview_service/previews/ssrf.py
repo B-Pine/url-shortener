@@ -15,7 +15,7 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .errors import BlockedURL, TargetUnavailable
+from .errors import BlockedURL, TargetUnavailable, UnknownHost
 
 ALLOWED_SCHEMES = {"http", "https"}
 # Only the standard web ports: stops probing internal services (6379, 5432...).
@@ -24,6 +24,9 @@ ALLOWED_PORTS = {80, 443}
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+# DNS answers that are final: the name doesn't exist, or has no address.
+# Anything else (EAI_AGAIN "temporary failure", EAI_FAIL...) may work later.
+PERMANENT_DNS_ERRORS = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
 
 @dataclass(frozen=True)
@@ -79,8 +82,12 @@ def resolve_target(url: str) -> Target:
 
     try:
         infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError) as exc:
-        raise TargetUnavailable("The site's name couldn't be resolved.") from exc
+    except UnicodeError as exc:  # not a valid host name at all (e.g. a label over 63 chars)
+        raise UnknownHost("The site's name isn't a valid host name.") from exc
+    except socket.gaierror as exc:
+        if exc.errno in PERMANENT_DNS_ERRORS:
+            raise UnknownHost("The site's name doesn't exist.") from exc
+        raise TargetUnavailable("The site's name couldn't be resolved right now.") from exc
 
     addresses = []
     for info in infos:

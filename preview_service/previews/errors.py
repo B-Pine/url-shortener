@@ -28,6 +28,12 @@ class TargetRejected(FetchError):
     reason = "target_rejected"
 
 
+class UnknownHost(TargetRejected):
+    """The site's name doesn't exist in DNS (NXDOMAIN): asking again won't help."""
+
+    reason = "unknown_host"
+
+
 class TargetUnavailable(FetchError):
     """Couldn't connect, DNS failed, TLS failed, or the site answered 5xx."""
 
