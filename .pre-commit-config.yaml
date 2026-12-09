@@ -41,3 +41,4 @@ repos:
           - django-filter==26.2
           - celery==5.7.0
           - kombu==5.7.0
+          - httpx==0.29.0
