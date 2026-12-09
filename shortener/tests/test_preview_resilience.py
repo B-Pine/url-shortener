@@ -15,6 +15,8 @@ from shortener.services.circuit_breaker import CircuitBreaker
 from shortener.services.preview_client import Preview, PreviewRejected, PreviewUnavailable
 from shortener.services.short_urls import create_short_url
 from shortener.tasks import (
+    _mark_queued,
+    _unmark_queued,
     domain_breaker,
     fetch_preview_task,
     preview_retry_delay,
@@ -25,6 +27,11 @@ from shortener.tasks import (
 EXAMPLE = Preview(title="Example", description="", favicon="")
 SITE_DOWN = PreviewUnavailable("site down", "target_unavailable")
 SERVICE_DOWN = PreviewUnavailable("service down")
+UNKNOWN_HOST = PreviewRejected("doesn't exist", "unknown_host")
+
+
+def queued(url_id):
+    return cache.get(f"preview:queued:{url_id}") is not None
 
 
 def transitions(kind, state):
@@ -234,6 +241,39 @@ class FetchPreviewTaskResilienceTests(TestCase):
         self.assertTrue(breaker.allow_request())
         self.assertTrue(breaker.allow_request())
 
+    def test_url_already_decided_is_left_alone(self):
+        # Another attempt marked it failed (or ok) meanwhile: nothing left to do.
+        ShortURL.objects.filter(pk=self.url.pk).update(preview_status=PreviewStatus.FAILED)
+
+        countdown = self.run_task(EXAMPLE)
+
+        self.assertIsNone(countdown)
+        self.assertFalse(self.fetch_called)
+        self.url.refresh_from_db()
+        self.assertEqual(self.url.preview_status, PreviewStatus.FAILED)
+
+    def test_definite_answer_closes_a_half_open_domain_breaker(self):
+        site = domain_breaker("example.com")
+        with self.assertLogs("shortener.services.circuit_breaker", level="WARNING"):
+            for _ in range(settings.DOMAIN_BREAKER_THRESHOLD):
+                site.record_failure()
+            cache.delete("breaker:domain:example.com:open")  # open period over
+
+            with self.assertLogs("shortener.tasks", level="INFO"):
+                self.run_task(UNKNOWN_HOST)  # the trial call gets "doesn't exist"
+
+        self.assertTrue(site.allow_request())
+        self.assertTrue(site.allow_request())  # closed, not half-open
+
+    def test_queued_mark_lives_while_retrying_and_goes_when_done(self):
+        cache.set(f"preview:queued:{self.url.pk}", 1)
+
+        self.run_task(SERVICE_DOWN)
+        self.assertTrue(queued(self.url.pk))  # the chain continues
+
+        self.run_task(EXAMPLE)
+        self.assertFalse(queued(self.url.pk))  # the chain ended
+
     def test_rejection_is_not_a_service_failure(self):
         breaker = service_breaker()
         for _ in range(settings.PREVIEW_BREAKER_THRESHOLD - 1):
@@ -249,6 +289,7 @@ class FetchPreviewTaskResilienceTests(TestCase):
 @override_settings(PREVIEW_SERVICE_URL="http://preview:8001")
 class SweepPendingPreviewsTests(TestCase):
     def setUp(self):
+        cache.clear()  # "queued" marks live in Redis
         self.owner = User.objects.create_user(username="ana", email="ana@example.com")
 
     def url(self, minutes_ago, status=PreviewStatus.PENDING):
@@ -311,3 +352,26 @@ class SweepPendingPreviewsTests(TestCase):
         entry = settings.CELERY_BEAT_SCHEDULE["sweep-pending-previews"]
 
         self.assertEqual(entry["task"], "shortener.tasks.sweep_pending_previews_task")
+
+    def test_url_with_a_live_chain_of_retries_is_not_requeued(self):
+        stale = self.url(minutes_ago=30)
+        cache.set(f"preview:queued:{stale}", 1)  # its earlier chain is still retrying
+
+        self.sweep().assert_not_called()
+
+        cache.delete(f"preview:queued:{stale}")  # that chain ended
+        self.sweep().assert_called_once()
+        self.assertTrue(queued(stale))
+
+
+class QueuedMarkRedisDownTests(SimpleTestCase):
+    def test_without_redis_queueing_goes_ahead(self):
+        failure = ConnectionInterrupted(connection=None)
+        with (
+            patch.object(cache, "add", side_effect=failure),
+            patch.object(cache, "set", side_effect=failure),
+            patch.object(cache, "delete", side_effect=failure),
+        ):
+            self.assertTrue(_mark_queued(1, only_if_free=True))
+            self.assertTrue(_mark_queued(1))
+            _unmark_queued(1)  # no error

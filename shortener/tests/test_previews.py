@@ -185,6 +185,7 @@ class QueuePreviewTests(APITestCase):
     """Creating or re-pointing a URL queues a fetch, after the transaction commits."""
 
     def setUp(self):
+        cache.clear()
         self.owner = User.objects.create_user(username="ana", email="ana@example.com")
         self.client.force_authenticate(self.owner)
 
@@ -226,7 +227,10 @@ class QueuePreviewTests(APITestCase):
             response = self.create()
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(ShortURL.objects.get().preview_status, PreviewStatus.PENDING)
+        self.assertEqual(response.status_code, 201)
+        url = ShortURL.objects.get()
+        self.assertEqual(url.preview_status, PreviewStatus.PENDING)
+        self.assertIsNone(cache.get(f"preview:queued:{url.pk}"))  # nothing is queued
 
     def test_nothing_is_queued_when_previews_are_off(self):
         with (
@@ -269,3 +273,13 @@ class QueuePreviewTests(APITestCase):
         url.refresh_from_db()
         self.assertEqual((url.title, url.preview_status), ("Kept", PreviewStatus.OK))
         delay.assert_not_called()
+
+    @PREVIEWS_ON
+    def test_queueing_marks_the_url_as_queued(self):
+        with (
+            patch("shortener.tasks.fetch_preview_task.delay"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.create()
+
+        self.assertIsNotNone(cache.get(f"preview:queued:{ShortURL.objects.get().pk}"))

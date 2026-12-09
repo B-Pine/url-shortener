@@ -334,3 +334,7 @@ PREVIEW_SWEEP_AFTER = config("PREVIEW_SWEEP_AFTER", default=900, cast=int)
 PREVIEW_SWEEP_BATCH = config("PREVIEW_SWEEP_BATCH", default=100, cast=int)
 PREVIEW_SWEEP_SPREAD = config("PREVIEW_SWEEP_SPREAD", default=300, cast=int)
 PREVIEW_GIVE_UP_DAYS = config("PREVIEW_GIVE_UP_DAYS", default=7, cast=int)
+# How long a URL counts as "already queued" (so the sweeper doesn't start a
+# second chain of retries for it). Longer than the longest possible chain:
+# 6 attempts, each waiting at most a 15-minute domain breaker.
+PREVIEW_QUEUED_TTL = config("PREVIEW_QUEUED_TTL", default=7200, cast=int)

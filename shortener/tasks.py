@@ -4,13 +4,16 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 from celery import shared_task
+from celery.exceptions import Retry
 from django.conf import settings
+from django.core.cache import cache
 from django.db import IntegrityError, OperationalError
 from kombu.exceptions import OperationalError as BrokerUnavailable
 from redis.exceptions import RedisError
 
+from core.dependencies import REDIS_ERRORS
 from core.observability.metrics import CLICK_RECORDINGS, PREVIEW_FETCHES
-from shortener.models import ShortURL
+from shortener.models import PreviewStatus, ShortURL
 from shortener.services.archive import archive_expired_urls
 from shortener.services.circuit_breaker import CircuitBreaker
 from shortener.services.clicks import record_click
@@ -117,26 +120,50 @@ def fetch_preview_task(self, url_id):
     place that retries (the service itself never does), so attempts don't
     multiply across layers. Two circuit breakers guard the call: one for the
     preview service, one per website.
+
+    The URL stays marked "queued" while its chain of retries is alive, so the
+    sweeper doesn't start a second chain; the mark is cleared when it ends.
     """
-    original_url = ShortURL.objects.filter(pk=url_id).values_list("original_url", flat=True).first()
-    if original_url is None:
+    chain_continues = False
+    try:
+        _attempt_preview(self, url_id)
+    except Retry:
+        chain_continues = True
+        raise
+    finally:
+        if not chain_continues:
+            _unmark_queued(url_id)
+
+
+def _attempt_preview(task, url_id):
+    row = ShortURL.objects.filter(pk=url_id).values_list("original_url", "preview_status").first()
+    if row is None:
         return  # deleted meanwhile
+    original_url, status = row
+    if status != PreviewStatus.PENDING:
+        return  # already decided (ok or failed) by another attempt
     service = service_breaker()
     site = domain_breaker(urlsplit(original_url).hostname or "")
 
     for breaker in (service, site):
         if not breaker.allow_request():
-            # Open: fail fast without the network, and come back after the
-            # open period (plus jitter, so waiting tasks don't return together).
+            # Open (or half-open with its one trial call already out): fail
+            # fast without the network, and come back after the open period
+            # (plus jitter, so waiting tasks don't return together).
             PREVIEW_FETCHES.labels("short_circuited").inc()
             countdown = breaker.seconds_until_retry() + random.uniform(0, 30)
-            _retry_or_give_up(self, url_id, f"breaker {breaker.name} is open", countdown)
+            why = f"breaker {breaker.name} is not letting calls through"
+            _retry_or_give_up(task, url_id, why, countdown)
             return
 
     try:
         preview = fetch_preview(original_url)
     except PreviewRejected as exc:
-        service.record_success()  # the service answered; the URL or site said no
+        # A definite answer ("doesn't exist", "404", "blocked"): the service
+        # and the site both responded, so neither is down. This also closes a
+        # half-open breaker whose trial call got this answer.
+        service.record_success()
+        site.record_success()
         PREVIEW_FETCHES.labels("rejected").inc()
         mark_preview_failed(url_id, original_url)
         logger.info("No preview for URL %s: %s (%s).", url_id, exc, exc.reason)
@@ -147,8 +174,8 @@ def fetch_preview_task(self, url_id):
             site.record_failure()
         else:
             service.record_failure()
-        countdown = preview_retry_delay(self.request.retries, exc.retry_after)
-        _retry_or_give_up(self, url_id, f"{exc} ({exc.reason})", countdown)
+        countdown = preview_retry_delay(task.request.retries, exc.retry_after)
+        _retry_or_give_up(task, url_id, f"{exc} ({exc.reason})", countdown)
     except PreviewMisconfigured as exc:
         # A person has to fix this (token, address); retrying won't. The
         # sweeper tries again later, once it may be fixed.
@@ -170,17 +197,47 @@ def _retry_or_give_up(task, url_id, why, countdown):
     raise task.retry(countdown=countdown, max_retries=settings.PREVIEW_MAX_RETRIES)
 
 
+def _queued_key(url_id):
+    return f"preview:queued:{url_id}"
+
+
+def _mark_queued(url_id, *, only_if_free=False):
+    """Mark the URL as having a live chain of preview attempts.
+
+    only_if_free: return False instead when it already has one (the sweeper).
+    Without Redis there's no queue either, so this just says "go ahead".
+    """
+    try:
+        if only_if_free:
+            return bool(cache.add(_queued_key(url_id), 1, settings.PREVIEW_QUEUED_TTL))
+        cache.set(_queued_key(url_id), 1, settings.PREVIEW_QUEUED_TTL)
+    except REDIS_ERRORS:
+        pass
+    return True
+
+
+def _unmark_queued(url_id):
+    try:
+        cache.delete(_queued_key(url_id))
+    except REDIS_ERRORS:
+        pass  # the mark expires on its own
+
+
 def queue_preview(url_id):
     """Queue a preview fetch. Called after the URL's transaction commits.
 
-    If the queue is down, the URL keeps preview_status "pending" and the link
-    works normally; a preview is a nice-to-have, never a reason to fail.
+    Always queues (a new original_url needs a fetch even if an older chain is
+    still alive; that one reads the current address anyway). If the queue is
+    down, the URL keeps preview_status "pending" and the link works normally:
+    a preview is a nice-to-have, never a reason to fail.
     """
     if not settings.PREVIEW_SERVICE_URL:
         return
+    _mark_queued(url_id)
     try:
         fetch_preview_task.delay(url_id)
     except (BrokerUnavailable, RedisError):
+        _unmark_queued(url_id)
         logger.warning("Task queue unavailable; preview for URL %s stays pending.", url_id)
 
 
@@ -192,7 +249,8 @@ def sweep_pending_previews_task():
     queue that was down when the URL was created, a misconfiguration fixed
     since, and URLs from before previews existed. Batched and spread out
     with random delays, so a big backlog reaches the service gradually.
-    A task that is still queued may run twice: harmless, saving is idempotent.
+    URLs whose own chain of retries is still alive are skipped (see
+    _mark_queued), so one URL never has several chains running at once.
     """
     if not settings.PREVIEW_SERVICE_URL:
         return
@@ -203,12 +261,16 @@ def sweep_pending_previews_task():
         give_up_after=give_up_after,
         limit=settings.PREVIEW_SWEEP_BATCH,
     )
+    requeued = 0
     for url_id in url_ids:
+        if not _mark_queued(url_id, only_if_free=True):
+            continue  # its own chain of retries is still running
         fetch_preview_task.apply_async(
             (url_id,), countdown=random.uniform(0, settings.PREVIEW_SWEEP_SPREAD)
         )
-    if url_ids or gave_up:
-        logger.info("Preview sweep: re-queued %s, gave up on %s.", len(url_ids), gave_up)
+        requeued += 1
+    if requeued or gave_up:
+        logger.info("Preview sweep: re-queued %s, gave up on %s.", requeued, gave_up)
 
 
 @shared_task
