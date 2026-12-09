@@ -23,8 +23,14 @@ SECURITY_EVENTS = Counter("security_events", "Security events by type.", ["event
 
 PREVIEW_FETCHES = Counter(
     "preview_fetches",
-    "Preview fetches by result: ok, rejected, unavailable or misconfigured.",
+    "Preview fetches by result: ok, rejected, unavailable, misconfigured or short_circuited.",
     ["result"],
+)
+# breaker: "preview_service" or "domain" (never the domain name: unbounded labels).
+CIRCUIT_BREAKER_TRANSITIONS = Counter(
+    "circuit_breaker_transitions",
+    "Circuit breakers opening and closing, by breaker kind and new state.",
+    ["breaker", "state"],
 )
 
 

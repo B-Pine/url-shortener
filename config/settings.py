@@ -244,6 +244,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "shortener.tasks.archive_expired_urls_task",
         "schedule": crontab(hour=2, minute=30),
     },
+    "sweep-pending-previews": {
+        "task": "shortener.tasks.sweep_pending_previews_task",
+        "schedule": crontab(minute="*/10"),
+    },
 }
 
 REST_FRAMEWORK = {
@@ -304,3 +308,29 @@ PREVIEW_SERVICE_TOKEN = config("PREVIEW_SERVICE_TOKEN", default="")
 # Read timeout above the service's own 8 s budget for fetching a site.
 PREVIEW_CONNECT_TIMEOUT = config("PREVIEW_CONNECT_TIMEOUT", default=2, cast=float)
 PREVIEW_READ_TIMEOUT = config("PREVIEW_READ_TIMEOUT", default=10, cast=float)
+
+# Retries: capped exponential backoff with full jitter (5, 10, 20, 40, 80 s
+# windows, about 2.5 minutes at most). Longer outages: the sweeper below.
+PREVIEW_MAX_RETRIES = config("PREVIEW_MAX_RETRIES", default=5, cast=int)
+PREVIEW_RETRY_BASE = config("PREVIEW_RETRY_BASE", default=5, cast=int)
+PREVIEW_RETRY_CAP = config("PREVIEW_RETRY_CAP", default=300, cast=int)
+# Per worker process, so a backlog drains gradually instead of all at once.
+PREVIEW_TASK_RATE_LIMIT = config("PREVIEW_TASK_RATE_LIMIT", default="60/m")
+
+# Circuit breakers (state in Redis). Preview service: 5 failures within 60 s
+# opens it for 60 s. A single website: 3 failures within 5 min, open 15 min.
+PREVIEW_BREAKER_THRESHOLD = config("PREVIEW_BREAKER_THRESHOLD", default=5, cast=int)
+PREVIEW_BREAKER_WINDOW = config("PREVIEW_BREAKER_WINDOW", default=60, cast=int)
+PREVIEW_BREAKER_OPEN = config("PREVIEW_BREAKER_OPEN", default=60, cast=int)
+DOMAIN_BREAKER_THRESHOLD = config("DOMAIN_BREAKER_THRESHOLD", default=3, cast=int)
+DOMAIN_BREAKER_WINDOW = config("DOMAIN_BREAKER_WINDOW", default=300, cast=int)
+DOMAIN_BREAKER_OPEN = config("DOMAIN_BREAKER_OPEN", default=900, cast=int)
+
+# Sweeper (Beat, every 10 min): re-queue previews still "pending" after
+# PREVIEW_SWEEP_AFTER seconds (well past the retry window), at most
+# PREVIEW_SWEEP_BATCH per run, spread over PREVIEW_SWEEP_SPREAD seconds;
+# give up (failed) after PREVIEW_GIVE_UP_DAYS.
+PREVIEW_SWEEP_AFTER = config("PREVIEW_SWEEP_AFTER", default=900, cast=int)
+PREVIEW_SWEEP_BATCH = config("PREVIEW_SWEEP_BATCH", default=100, cast=int)
+PREVIEW_SWEEP_SPREAD = config("PREVIEW_SWEEP_SPREAD", default=300, cast=int)
+PREVIEW_GIVE_UP_DAYS = config("PREVIEW_GIVE_UP_DAYS", default=7, cast=int)

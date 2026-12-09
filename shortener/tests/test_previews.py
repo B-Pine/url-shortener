@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
 import httpx
+from celery.exceptions import Retry
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from kombu.exceptions import OperationalError as BrokerUnavailable
@@ -113,6 +115,7 @@ class PreviewClientTests(TestCase):
 
 class FetchPreviewTaskTests(TestCase):
     def setUp(self):
+        cache.clear()  # circuit breaker state lives in Redis
         self.owner = User.objects.create_user(username="ana", email="ana@example.com")
         self.url = create_short_url("https://example.com/", owner=self.owner)
 
@@ -138,9 +141,16 @@ class FetchPreviewTaskTests(TestCase):
 
         self.assertEqual(self.url.preview_status, PreviewStatus.FAILED)
 
-    def test_temporary_failure_leaves_it_pending(self):
-        with self.assertLogs("shortener.tasks", level="WARNING"):
+    def test_temporary_failure_is_retried_and_stays_pending(self):
+        with (
+            patch.object(fetch_preview_task, "retry", side_effect=Retry()) as retry,
+            self.assertRaises(Retry),
+        ):
             self.run_task(PreviewUnavailable("down"))
+
+        self.url.refresh_from_db()
+        self.assertEqual(self.url.preview_status, PreviewStatus.PENDING)
+        retry.assert_called_once()
 
         self.assertEqual(self.url.preview_status, PreviewStatus.PENDING)
 
@@ -241,6 +251,7 @@ class QueuePreviewTests(APITestCase):
 
         url.refresh_from_db()
         self.assertEqual((url.title, url.preview_status), ("", PreviewStatus.PENDING))
+        self.assertGreater(url.preview_requested_at, url.created_at)  # the sweeper's clock restarts
         delay.assert_called_once_with(url.pk)
 
     @PREVIEWS_ON

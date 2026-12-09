@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from shortener.models import ShortURL
-from shortener.services.previews import PREVIEW_RESET
+from shortener.services.previews import preview_reset
 from shortener.tasks import queue_preview
 
 ALPHABET = string.ascii_letters + string.digits
@@ -114,7 +114,7 @@ def update_short_url(url, *, tags=None, by_moderator=False, **changes):
     """
     new_address = "original_url" in changes and changes["original_url"] != url.original_url
     if new_address:
-        changes.update(PREVIEW_RESET)
+        changes.update(preview_reset())
     if by_moderator and "is_active" in changes:
         changes["disabled_by_moderator"] = not changes["is_active"]
     elif url.disabled_by_moderator and changes.get("is_active"):
