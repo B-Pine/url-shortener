@@ -1,8 +1,15 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from .managers import URLManager
 from .tag import Tag
+
+
+class PreviewStatus(models.TextChoices):
+    PENDING = "pending"
+    OK = "ok"
+    FAILED = "failed"
 
 
 class ShortURL(models.Model):
@@ -19,6 +26,10 @@ class ShortURL(models.Model):
     title = models.CharField(max_length=255, blank=True)
     description = models.TextField(blank=True)
     favicon = models.URLField(max_length=2048, blank=True)
+    preview_status = models.CharField(
+        max_length=10, choices=PreviewStatus.choices, default=PreviewStatus.PENDING
+    )
+    preview_requested_at = models.DateTimeField(default=timezone.now)
     click_count = models.PositiveIntegerField(default=0)
     tags = models.ManyToManyField(Tag, related_name="urls", blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)

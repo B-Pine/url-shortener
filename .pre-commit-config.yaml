@@ -22,6 +22,7 @@ repos:
     rev: v2.4.1
     hooks:
       - id: mypy
+        exclude: ^preview_service/
         args: ["--show-traceback"]
         additional_dependencies:
           - django-stubs[compatible-mypy]
@@ -40,3 +41,4 @@ repos:
           - django-filter==26.2
           - celery==5.7.0
           - kombu==5.7.0
+          - httpx==0.29.0

@@ -112,9 +112,38 @@ jobs:
           SECRET_KEY: ci-deploy-check-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ
         run: python manage.py check --deploy --fail-level WARNING
 
+  preview-test:
+    name: Preview service checks and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: preview_service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: preview_service/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt coverage==7.18.0
+
+      - name: Django system checks
+        env:
+          PREVIEW_SECRET_KEY: ci-only-not-a-real-secret
+        run: python manage.py check
+
+      - name: Run tests with coverage
+        run: |
+          coverage run --branch --source=previews,preview_project --omit="*/tests/*,*/wsgi.py" manage.py test
+          coverage report --fail-under=${{ env.COVERAGE_MIN }}
+
+
   docker:
     name: Build Docker image
-    needs: [lint, test]
+    needs: [lint, test, preview-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -129,3 +158,12 @@ jobs:
           tags: url-shortener:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build preview service image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./preview_service
+          push: false
+          tags: url-shortener-preview:ci
+          cache-from: type=gha,scope=preview
+          cache-to: type=gha,mode=max,scope=preview
